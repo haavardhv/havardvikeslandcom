@@ -1,0 +1,12 @@
+{
+  "views": {
+    "cappes_vei": { "calls": 920, "trisK": 2200 },
+    "torget": { "calls": 670, "trisK": 1950 },
+    "bryggen": { "calls": 1300, "trisK": 2150 },
+    "floyen": { "calls": 1070, "trisK": 2050 },
+    "sky": { "calls": 720, "trisK": 2250 },
+    "default": { "calls": 1300, "trisK": 2250 }
+  },
+  "heapMB": 150,
+  "geometryMB": 250
+}

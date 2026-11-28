@@ -4,7 +4,7 @@
 // Draugen, Marineholmen, Solheimsviken) they lie bow in, side by side, as Norwegian marinas
 // moor them. Boats and pontoons ride a slow swell in the vertex shader.
 import * as THREE from '../vendor/three.module.min.js';
-import { Geo } from './engine.js';
+import { Geo, culler } from './engine.js';
 import { triangulate } from './buildings.js';
 
 const SEA = 0.15;
@@ -56,8 +56,9 @@ export function buildHarbour(scene, map, { terrain, polys }) {
     mast: std({ color: 0xc9ccd0, roughness: 0.3, metalness: 0.6 }), cover: std({ color: 0x24477a, roughness: 0.8 }), coverG: std({ color: 0x8a8f86, roughness: 0.8 }),
     engine: std({ color: 0x2a2c2f, roughness: 0.5 }),
   };
-  // batched per 250 m cell, so marinas out of sight are not drawn
-  const cells = new Map(), cellOf = (x, z) => { const k = Math.floor(x / 250) + ',' + Math.floor(z / 250); if (!cells.has(k)) cells.set(k, new Geo()); return cells.get(k); };
+  // batched per 500 m cell, so marinas out of sight are not drawn (each cell is a draw call per
+  // material, so the cells are big), and none beyond 1.2 km, where a boat is a pixel or two
+  const cells = new Map(), cellOf = (x, z) => { const k = Math.floor(x / 500) + ',' + Math.floor(z / 500); if (!cells.has(k)) cells.set(k, new Geo()); return cells.get(k); };
   let G = null;
   const T = (x, y, z, ang) => new THREE.Matrix4().makeRotationY(ang).premultiply(new THREE.Matrix4().makeTranslation(x, y, z));
 
@@ -220,5 +221,6 @@ export function buildHarbour(scene, map, { terrain, polys }) {
   const grp = new THREE.Group(); grp.name = 'harbour'; for (const g of cells.values()) { const sub = new THREE.Group(); g.build(sub); grp.add(sub); }
   grp.traverse(o => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
   scene.add(grp);
+  for (const sub of grp.children) culler.add(sub, 1200);
   return { pontoons: nPont, boats: nBoats, placed, update(t) { time.value = t; } };
 }

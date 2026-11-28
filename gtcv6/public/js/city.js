@@ -1,7 +1,7 @@
 // The real neighbourhood, built from map data (OpenStreetMap buildings and
 // streets, Kartverket terrain) that tools/build_map.py packs into public/data.
 import * as THREE from '../vendor/three.module.min.js';
-import { Geo } from './engine.js';
+import { Geo, splitInstances, mergeFarLevels, compact, releaseOnUpload } from './engine.js';
 import { rng } from './textures.js';
 import { buildBuildings, facadeAtlas, TILE_M, STYLE, WHITE_UV } from './buildings.js';
 
@@ -31,43 +31,44 @@ export async function loadMapData(base = '/data/') {
 
 // ---------------------------------------------------------------------------
 // Terrain sampling (bilinear on the fine grid, coarse grid outside it)
+//
+// The lookups are closures over plain numbers, not methods reading this.f.x0 and so on: they are
+// called millions of times while the town is built, and with property reads V8 was seen to drop
+// their type feedback and fall back to slow code over and over (a 5-10x slowdown of the whole
+// build, set off by unrelated changes elsewhere). Closures give it nothing to lose.
 export class Terrain {
   constructor(map) {
-    this.f = map.terrain; this.fh = map.terrH;
-    this.c = map.coarse; this.ch = map.coarseH;
-    this.clsArr = map.groundCls;
     this.masks = [];   // areas where the terrain is not ground (inside house 6)
-  }
-  _grid(g, h, x, z) {
-    const fx = (x - g.x0) / g.step, fz = (z - g.z0) / g.step;
-    const i = Math.floor(fx), j = Math.floor(fz);
-    const i0 = Math.max(0, Math.min(g.nx - 2, i)), j0 = Math.max(0, Math.min(g.nz - 2, j));
-    const tx = Math.max(0, Math.min(1, fx - i0)), tz = Math.max(0, Math.min(1, fz - j0));
-    const a = h[j0 * g.nx + i0], b = h[j0 * g.nx + i0 + 1], c = h[(j0 + 1) * g.nx + i0], d = h[(j0 + 1) * g.nx + i0 + 1];
-    // match the mesh triangulation (diagonal from (i,j+1) to (i+1,j))
-    let v;
-    if (tx + tz <= 1) v = a + (b - a) * tx + (c - a) * tz;
-    else v = d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
-    return v * g.scale;
-  }
-  inFine(x, z) {
-    const g = this.f;
-    return x >= g.x0 && z >= g.z0 && x <= g.x0 + (g.nx - 1) * g.step && z <= g.z0 + (g.nz - 1) * g.step;
-  }
-  height(x, z) {
-    if (this.inFine(x, z)) return this._grid(this.f, this.fh, x, z);
-    return this._grid(this.c, this.ch, x, z);
+    const sampler = (g, h) => {
+      const x0 = g.x0, z0 = g.z0, step = g.step, nx = g.nx, nz = g.nz, scale = g.scale;
+      return (x, z) => {
+        const fx = (x - x0) / step, fz = (z - z0) / step;
+        const i = Math.floor(fx), j = Math.floor(fz);
+        const i0 = Math.max(0, Math.min(nx - 2, i)), j0 = Math.max(0, Math.min(nz - 2, j));
+        const tx = Math.max(0, Math.min(1, fx - i0)), tz = Math.max(0, Math.min(1, fz - j0));
+        const a = h[j0 * nx + i0], b = h[j0 * nx + i0 + 1], c = h[(j0 + 1) * nx + i0], d = h[(j0 + 1) * nx + i0 + 1];
+        // match the mesh triangulation (diagonal from (i,j+1) to (i+1,j))
+        let v;
+        if (tx + tz <= 1) v = a + (b - a) * tx + (c - a) * tz;
+        else v = d + (c - d) * (1 - tx) + (b - d) * (1 - tz);
+        return v * scale;
+      };
+    };
+    const f = map.terrain, fine = sampler(f, map.terrH), coarse = sampler(map.coarse, map.coarseH);
+    const fx0 = f.x0, fz0 = f.z0, fx1 = f.x0 + (f.nx - 1) * f.step, fz1 = f.z0 + (f.nz - 1) * f.step;
+    const fstep = f.step, fnx = f.nx, fnz = f.nz, clsArr = map.groundCls;
+    this.inFine = (x, z) => x >= fx0 && z >= fz0 && x <= fx1 && z <= fz1;
+    this.height = (x, z) => (x >= fx0 && z >= fz0 && x <= fx1 && z <= fz1 ? fine(x, z) : coarse(x, z));
+    this.cls = (x, z) => {
+      const i = Math.round((x - fx0) / fstep), j = Math.round((z - fz0) / fstep);
+      if (i < 0 || j < 0 || i >= fnx || j >= fnz) return 0;
+      return clsArr[j * fnx + i];
+    };
   }
   // ground for walking: -Infinity inside masked areas (floors come from the house there)
   ground(x, z) {
     for (const m of this.masks) if (m(x, z)) return -Infinity;
     return this.height(x, z);
-  }
-  cls(x, z) {
-    const g = this.f;
-    const i = Math.round((x - g.x0) / g.step), j = Math.round((z - g.z0) / g.step);
-    if (i < 0 || j < 0 || i >= g.nx || j >= g.nz) return 0;
-    return this.clsArr[j * g.nx + i];
   }
 }
 
@@ -450,12 +451,14 @@ export function buildCity(scene, map, T, opts) {
       tg.setAttribute('uv', new THREE.Float32BufferAttribute(U, 2));
       tg.setIndex(ix);
       tg.computeBoundingSphere();
+      releaseOnUpload(compact(tg));
       const m = new THREE.Mesh(tg, tmat);
       m.receiveShadow = true;
       m.matrixAutoUpdate = false;
       tmat.side = THREE.FrontSide;
       return m;
     };
+    const terrainLods = [];
     for (let tj = 0; tj < nz - 1; tj += TS) for (let ti = 0; ti < nx - 1; ti += TS) {
       const i1 = Math.min(nx - 1, ti + TS), j1 = Math.min(nz - 1, tj + TS);
       const cx = g.x0 + (ti + i1) / 2 * g.step, cz = g.z0 + (tj + j1) / 2 * g.step;
@@ -467,7 +470,9 @@ export function buildCity(scene, map, T, opts) {
         lod.addLevel(m, dist);
       }
       scene.add(lod);
+      terrainLods.push(lod);
     }
+    mergeFarLevels(scene, terrainLods);
   }
 
   // -------------------------------------------------------------- distant terrain (coarse)
@@ -514,7 +519,7 @@ export function buildCity(scene, map, T, opts) {
       inst.setMatrixAt(n++, m4);
     }
     inst.count = n;
-    scene.add(inst);
+    scene.add(inst);     // 30k triangles and no shadows: cheaper whole than split
   }
 
   // -------------------------------------------------------------- water (Vågen)
@@ -731,7 +736,7 @@ export function buildCity(scene, map, T, opts) {
       }
     }
   };
-  const { named, lods: buildingLods, facadeMat, nightGlow } = buildBuildings(scene, map, terrain, polys, T, {
+  const { named, lods: buildingLods, facadeMat, nightGlow, streaming } = buildBuildings(scene, map, terrain, polys, T, {
     geo, stone: opts.stone, copper: opts.copper, extra: buildRoads,
   });
   const onSteps = (x, z) => stepsMask.has(Math.round(x) * 100003 + Math.round(z));
@@ -787,7 +792,8 @@ export function buildCity(scene, map, T, opts) {
       polys.add(Float32Array.from([x - 0.25, z - 0.25, x + 0.25, z - 0.25, x + 0.25, z + 0.25, x - 0.25, z + 0.25]), terrain.height(x, z) - 1, terrain.height(x, z) + 3 * k, { tree: true, noCam: true });
     });
     trunks.castShadow = crowns.castShadow = true;
-    scene.add(trunks, crowns);
+    // trunks are hidden under the crowns from afar; the crowns go as far as the fog
+    scene.add(splitInstances(trunks, { far: 300 }), splitInstances(crowns, { cell: 400 }));
 
     // the forest on Fløyen: spruce, with some birch, all over the mountainside above Fjellveien,
     // off the roads and paths, out of the buildings
@@ -822,7 +828,7 @@ export function buildCity(scene, map, T, opts) {
     });
     spruces.count = si; birches.count = bi;
     stems.castShadow = spruces.castShadow = birches.castShadow = true;
-    scene.add(stems, spruces, birches);
+    scene.add(splitInstances(stems, { far: 300 }), splitInstances(spruces, { cell: 400 }), splitInstances(birches, { cell: 400 }));
   }
 
   // -------------------------------------------------------------- walls, fences, hedges (OSM barriers)
@@ -876,7 +882,7 @@ export function buildCity(scene, map, T, opts) {
       wallG.obox(benchM, x - Math.sin(r + Math.PI / 2) * 0, y + 0.72, z, 1.6, 0.4, 0.05, 0, r, 0);
       wallG.obox(legM, x, y + 0.22, z, 1.4, 0.44, 0.08, 0, r, 0);
     }
-    wallG.build(scene);
+    wallG.build(scene, { cell: 400, far: 900 });
   }
 
   // -------------------------------------------------------------- street lamps and parked cars (instanced)
@@ -918,7 +924,8 @@ export function buildCity(scene, map, T, opts) {
       polys.add(Float32Array.from([x - 0.1, z - 0.1, x + 0.1, z - 0.1, x + 0.1, z + 0.1, x - 0.1, z + 0.1]), terrain.height(x, z) - 1, terrain.height(x, z) + 4.6, { noCam: true, tree: true });
     });
     poles.castShadow = true;
-    scene.add(poles, heads);
+    // poles are thinner than a pixel beyond a few hundred metres; the lit heads carry further
+    scene.add(splitInstances(poles, { far: 350 }), splitInstances(heads, { far: 700 }));
     lamps = { spots: lampSpots.map(([x, z]) => [x, terrain.height(x, z), z]), headMat: heads.material, glow: lampU.lampGlow };
     {
       // the light map: 1 m to the pixel over the street mask's area, a soft pool under each lamp
@@ -979,7 +986,7 @@ export function buildCity(scene, map, T, opts) {
     });
     cars2.count = carSpots.length;
     cars2.castShadow = true; cars2.receiveShadow = true;
-    scene.add(cars2);
+    scene.add(splitInstances(cars2, { far: 500 }));
   }
 
   // -------------------------------------------------------------- Fløibanen
@@ -1097,7 +1104,7 @@ export function buildCity(scene, map, T, opts) {
     scene.add(mast, tip);
   }
 
-  geo.build(scene);
+  geo.build(scene, { cell: 400 });
 
-  return { terrain, polys, funiCurve, funiStation, cars, onSteps, onRoad, named, buildingLods, water, lamps, nightGlow };
+  return { terrain, polys, funiCurve, funiStation, cars, onSteps, onRoad, named, buildingLods, water, lamps, nightGlow, streaming };
 }

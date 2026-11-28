@@ -68,11 +68,11 @@ Plain static files with no build step. The only library is three.js, vendored.
 | --- | --- |
 | `public/index.html`, `public/style.css` | Title screen, HUD, pause menu, touch controls |
 | `public/js/game.js` | Main loop, player and camera, character switching, scooters (handling, springs, handbrake, drifting, tricks and combos) and the radio, the pistol and particle effects, seagull AI, pedestrians on the street graph, mission offers and missions, HUD, minimap, the big map with waypoints, and GPS |
-| `public/js/buildings.js` | Facades, roofs (height fields over the footprint), courtyards, canopies, the shared texture atlas, and the 100 m level-of-detail tiles for buildings and streets |
+| `public/js/buildings.js` | Facades, roofs (height fields over the footprint), courtyards, canopies, the shared texture atlas, and the 100 m level-of-detail tiles for buildings and streets, whose detailed version is generated only near the camera (see PERFORMANCE.md) |
 | `public/js/city.js` | Builds the town from the map data: terrain meshes (with the streets painted on), buildings, steps, trees, water, Fløibanen; polygon collision for buildings |
 | `public/js/house6.js` | Cappes vei 6, its side passage and terrace, in a local frame aligned with the real outline |
 | `public/js/physics.js` | One collision interface over terrain, building polygons and the house's local box world |
-| `public/js/engine.js` | Geometry batching and the box collision world used for the house |
+| `public/js/engine.js` | Geometry batching and the box collision world used for the house; the performance tools: draw distances, split instancing, far blocks, static batching, compact geometry (see PERFORMANCE.md) |
 | `public/js/landmarks.js` | The landmarks, modelled after photos on their OSM outlines: the churches, Bergenhus, the station, Rådhuset, Mathallen and the fish market, the statues and monuments, the lake fountain |
 | `public/js/street.js` | Kiosks (Rundetårn and the rest), bus stops and their shelters, city-bike stations |
 | `public/js/harbour.js` | Piers and pontoons, and the boats moored in the marinas |
@@ -92,10 +92,13 @@ Plain static files with no build step. The only library is three.js, vendored.
 | `public/data/` | The packed map: `map.json` (buildings, streets, trees, funicular, walking graph, the house's frame), `terrain.bin` (2.5 m grid, 2860 × 2950 m, streets levelled, lakes and the harbour dug out), `coarse.bin` (60 m grid for the mountains), `ground.bin` (ground types), `roads.png` and `paths.png` (the street surfaces at 50 cm) |
 | `tools/fetch_data.py`, `tools/build_map.py` | Download OSM and Kartverket data, then clean it up (overlaps, duplicates, roof shapes, streets levelled into the terrain) and pack it into `public/data/` |
 | `tools/build_radio.py` | Puts recorded talk on the radio: joins the conversations' lines, levels everything to −16 LUFS, writes MP3 and `clips.json` (see RADIO.md) |
+| `tools/perf.js`, `tools/perf-budget.json` | The performance budget: draw calls, triangles and memory in five fixed views, checked against the budget (see PERFORMANCE.md) |
 | `tools/build_street.py` | Cuts the recorded takes of the people's lines into one clip per line, levelled and trimmed (see STREET.md) |
 | `public/vendor/three.module.min.js` | three.js r186.1, bundled and minified (MIT) |
 
 See [`REVIEW.md`](REVIEW.md) for the fidelity and performance review: what was measured, what was changed (one-draw-call skinned characters, atlas materials, tiled level of detail for buildings and terrain, GPU rain), and what would come next.
+
+See [`PERFORMANCE.md`](PERFORMANCE.md) for the second pass (draw calls down by a third to two thirds, triangles by two thirds, memory from 1 GB to 70 MB, buildings streamed in near the camera) and the rules for adding things without undoing it.
 
 Debug URL options: `?q=low` pins a low render resolution (otherwise the resolution adapts to the frame rate); `?hour=22` starts the clock at 22:00.
 
@@ -120,6 +123,12 @@ python3 -m http.server 8080 --directory gtcv6/public
 ```
 
 Then open http://localhost:8080.
+
+Before committing a change to what is drawn, check it against the performance budget (needs Playwright; see PERFORMANCE.md):
+
+```bash
+node gtcv6/tools/perf.js
+```
 
 ## Deploy (its own Cloudflare Worker, on a subdomain)
 

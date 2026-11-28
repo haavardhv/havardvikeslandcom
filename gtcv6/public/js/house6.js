@@ -525,8 +525,10 @@ export function buildHouse6(group, T, H) {
 
   // =================================================================== build
   const meshes = geo.build(group);
+  // materials used only indoors: the game hides their meshes from afar, like the office's
+  const interiorMats = [M.paint, M.floor, M.pine, M.tileW, M.tileD, M.checker, M.lightwell, M.navy, M.lightWood, M.cabinet, M.rug, M.rugGrey, M.bed, M.spread, M.cushion, M.pink, M.lamp];
   return {
-    world, doors, meshes,
+    world, doors, meshes, interior: meshes.filter(m => interiorMats.includes(m.material)),
     lights: [[2.0, FU + 2.3, 2.5], [5.8, FU + 2.3, 6.2], [2.6, FL + 2.2, 4.0], [2.2, FL + 2.2, 6.9]],
     // pickups for the "inside job" (local coordinates)
     items: [

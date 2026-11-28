@@ -14,8 +14,10 @@
 // no separate window geometry).
 import * as THREE from '../vendor/three.module.min.js';
 import { rng } from './textures.js';
+import { mergeFarLevels, compact, releaseOnUpload } from './engine.js';
 
 const TILE = 100;
+const NEAR_LOD = 230;      // a tile shows its detailed version within this distance of its centre
 const STOREY = 2.9;
 // one atlas for walls, roofs and street surfaces: 4 x 4 cells of 256 px
 export const STYLE = { w: 0, y: 1, p: 2, b: 3, stone: 4, gravel: 5, wfar: 6, pfar: 7, roof: 8, asphalt: 9, cobble: 10, paving: 11, steps: 12, side: 13, foot: 14 };
@@ -235,6 +237,9 @@ class Batch {
     g.setAttribute(this.facade ? 'uvm' : 'uv', new THREE.Float32BufferAttribute(this.u, 2));
     if (this.facade) g.setAttribute('sty', new THREE.Float32BufferAttribute(this.s, 1));
     g.computeBoundingSphere();
+    releaseOnUpload(compact(g));
+    // the plain arrays are copied: let them go (they were most of the page's memory)
+    this.p = []; this.n = []; this.c = []; this.u = []; this.s = [];
     const m = new THREE.Mesh(g, mat);
     m.castShadow = shadow; m.receiveShadow = true;
     m.matrixAutoUpdate = false;
@@ -368,22 +373,43 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
   };
   winMat.customProgramCacheKey = () => 'nightWindows';
   winMat.polygonOffset = true; winMat.polygonOffsetFactor = -1; winMat.polygonOffsetUnits = -2;
+  // Tiles of 100 m. Each building is generated in two passes (see the streaming notes at the end):
+  //  'far'   when the town is built: the cheap far version, collision, names; and which tile
+  //          each building and canopy belongs to,
+  //  'near'  for one tile at a time, when the camera comes near: the detailed walls, windows and
+  //          roofs; dropped again when it leaves,
+  //  'roads' the streets (opts.extra, city.js), once: into the far version, and into a near
+  //          version that is kept, as the streets are not generated tile by tile.
+  // The same code runs in each pass: only where its output goes changes (NULL takes what a pass
+  // does not keep), so the near version always matches the far one.
   const tiles = new Map();
-  const tileOf = (x, z) => {
+  const NULL = { quad() {}, tri() {}, tri3() {} };
+  let PASS = 'far';
+  const realSink = { polys, geo: opts.geo, named: null };
+  const noSink = { polys: { add() {} }, geo: { obox() {}, geom() {} }, named: [] };
+  let SINK = realSink;
+  const tileOf = (x, z, bld, can) => {
     const k = Math.floor(x / TILE) * 1000 + Math.floor(z / TILE);
-    if (!tiles.has(k)) {
-      const wall = new Batch(true), far = new Batch(true);
-      // roof (and street) geometry goes into both levels of detail
-      const both = { quad: (...a) => { wall.quad(...a); far.quad(...a); }, tri: (...a) => { wall.tri(...a); far.tri(...a); }, tri3: (...a) => { wall.tri3(...a); far.tri3(...a); } };
-      tiles.set(k, { cx: (Math.floor(x / TILE) + 0.5) * TILE, cz: (Math.floor(z / TILE) + 0.5) * TILE, wall, far, win: new Batch(false), roof: both });
+    let t = tiles.get(k);
+    if (!t) {
+      t = { cx: (Math.floor(x / TILE) + 0.5) * TILE, cz: (Math.floor(z / TILE) + 0.5) * TILE, far: new Batch(true), roadWall: new Batch(true), roadWin: new Batch(false), blds: [], cans: [], loaded: false, meshes: [] };
+      t.farSink = { wall: NULL, win: NULL, far: t.far, roof: t.far };
+      const both = { quad: (...a) => { t.roadWall.quad(...a); t.far.quad(...a); }, tri: (...a) => { t.roadWall.tri(...a); t.far.tri(...a); }, tri3: (...a) => { t.roadWall.tri3(...a); t.far.tri3(...a); } };
+      t.roadSink = { wall: t.roadWall, win: t.roadWin, far: t.far, roof: both };
+      tiles.set(k, t);
     }
-    return tiles.get(k);
+    if (PASS === 'far') { if (bld && t.blds[t.blds.length - 1] !== bld) t.blds.push(bld); if (can) t.cans.push(can); return t.farSink; }
+    if (PASS === 'near') return t.nearSink;
+    return t.roadSink;
   };
+
   const col = new THREE.Color(), white = new THREE.Color(1, 1, 1);
   const shade = (c, k) => new THREE.Color(c.r * k, c.g * k, c.b * k);
   const W4 = [white, white, white, white];
   const lit = new THREE.Color(1, 1, 0.996), L4 = [lit, lit, lit, lit];
-  const RL = (() => { let sd = 777; return () => ((sd = (sd * 16807) % 2147483647) - 1) / 2147483646; })();
+  // which windows are lit at night: seeded per building, so a tile generated again comes out the same
+  let rlSeed = 777;
+  const RL = () => ((rlSeed = (rlSeed * 16807) % 2147483647) - 1) / 2147483646;
   const wu = cellUV(WIN.white, 0.5, 0.5), WU4 = [wu, wu, wu, wu];
   const winUV = (kind) => [cellUV(kind, 0, 0), cellUV(kind, 1, 0), cellUV(kind, 1, 1), cellUV(kind, 0, 1)];
   const DOORCOLS = ['#2b2f33', '#7a2e28', '#2f4a35', '#3b5a78', '#f2f1ec', '#5b3a29'];
@@ -393,7 +419,7 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
   const popcount = m => ((m & 1) + ((m >> 1) & 1) + ((m >> 2) & 1) + ((m >> 3) & 1) + ((m >> 4) & 1));
   const ROOF_LIFT = 0.15;       // roof thickness above the soffit
 
-  for (const b of map.buildings) {
+  const emitBuildings = (list) => { for (const b of list) {
     if (b.skip) continue;              // replaced by a model of its own (the Trekroneren kiosk, the landmarks)
     const rings = ringsOf(b);
     const outer = rings[0], n = outer.length;
@@ -406,8 +432,9 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
     }
     const gMid = (gLo + gHi) / 2;
     if (b.k === 'church' && !b.churchDone) churchify(b, outer, gHi);
-    const T0 = tileOf(outer[0][0], outer[0][1]);
+    const T0 = tileOf(outer[0][0], outer[0][1], b);
     const R = rng(Math.floor(Math.abs(outer[0][0] * 131 + outer[0][1] * 71)) + n);
+    rlSeed = Math.floor(Math.abs(outer[0][0] * 977 + outer[0][1] * 331)) % 2147483646 + 1;
     col.set(b.c);
     const top = b.t, base = b.b, el = !!b.el;
     const style = b.s || 'w';
@@ -615,7 +642,7 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
           T0.roof.quad([cx - s - 0.05, y1, cz - s - 0.05], [cx - s - 0.05, y1, cz + s + 0.05], [cx + s + 0.05, y1, cz + s + 0.05], [cx + s + 0.05, y1, cz - s - 0.05], [0, 1, 0], K4, [[0, 0], [0, 1], [1, 1], [1, 0]], STYLE.stone);
         }
       }
-      polys.add(Float32Array.from(b.p), base, top, { roof: roof.rise + ROOF_LIFT, kind: 'house', holes: b.h });
+      SINK.polys.add(Float32Array.from(b.p), base, top, { roof: roof.rise + ROOF_LIFT, kind: 'house', holes: b.h });
     } else {
       // flat roof (courtyards cut out) with a parapet
       const tris = triangulate(rings);
@@ -644,7 +671,7 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
           T0.wall.quad([ax, y1, az], [bx, y1, bz], [Bi[0], y1, Bi[2]], [Ai[0], y1, Ai[2]], [0, 1, 0], CC, [[0, 0], [L, 0], [L, 0.25], [0, 0.25]], STYLE.stone);
         });
       });
-      polys.add(Float32Array.from(b.p), base, top, { roof: 0, kind: 'flat', walk: !el, holes: b.h, el });
+      SINK.polys.add(Float32Array.from(b.p), base, top, { roof: 0, kind: 'flat', walk: !el, holes: b.h, el });
     }
 
     if (church) {
@@ -665,20 +692,20 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
         if (!ok) continue;
         const ry = Math.atan2(-uz, ux);
         const ttop = top + (roof.rise || 0) + 12;
-        opts.geo.obox(opts.stone, tx, (base + ttop) / 2, tz, hs * 2, ttop - base, hs * 2, 0, ry, 0);
-        opts.geo.geom(opts.copper, new THREE.ConeGeometry(hs * 1.45, 12, 4), new THREE.Matrix4().makeRotationY(Math.PI / 4 + ry).premultiply(new THREE.Matrix4().makeTranslation(tx, ttop + 6, tz)));
+        SINK.geo.obox(opts.stone, tx, (base + ttop) / 2, tz, hs * 2, ttop - base, hs * 2, 0, ry, 0);
+        SINK.geo.geom(opts.copper, new THREE.ConeGeometry(hs * 1.45, 12, 4), new THREE.Matrix4().makeRotationY(Math.PI / 4 + ry).premultiply(new THREE.Matrix4().makeTranslation(tx, ttop + 6, tz)));
         const sq = [[-1, -1], [1, -1], [1, 1], [-1, 1]].flatMap(([a, c]) => [tx + (ux * a + vx * c) * hs, tz + (uz * a + vz * c) * hs]);
-        polys.add(Float32Array.from(sq), base, ttop, {});
+        SINK.polys.add(Float32Array.from(sq), base, ttop, {});
         break;
       }
     }
-    if (b.n) named.push(b);
-  }
+    if (b.n) (SINK.named || named).push(b);
+  } };
 
   // ---------------------------------------------------------------- canopies: a roof on posts
-  for (const cn of map.canopies || []) {
+  const emitCanopies = (list) => { for (const cn of list) {
     const ring = []; for (let i = 0; i < cn.p.length; i += 2) ring.push([cn.p[i], cn.p[i + 1]]);
-    const T0 = tileOf(ring[0][0], ring[0][1]);
+    const T0 = tileOf(ring[0][0], ring[0][1], null, cn);
     const y1 = cn.y, y0 = cn.y - 0.25;
     const top = shade(white, 0.42), under = shade(white, 0.7);
     for (const [a, c1, c2] of triangulate([ring])) {
@@ -703,23 +730,28 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
         const cx = px + ox * s, cz = pz + oz * s, tx = -oz * s, tz = ox * s;
         T0.wall.quad([cx - tx, g, cz - tz], [cx + tx, g, cz + tz], [cx + tx, y0, cz + tz], [cx - tx, y0, cz - tz], [ox, 0, oz], P4, [[0, g], [0.2, g], [0.2, y0], [0, y0]], STYLE.stone);
       }
-      polys.add(Float32Array.from([px - 0.1, pz - 0.1, px + 0.1, pz - 0.1, px + 0.1, pz + 0.1, px - 0.1, pz + 0.1]), g, y0, { tree: true, noCam: true });
+      SINK.polys.add(Float32Array.from([px - 0.1, pz - 0.1, px + 0.1, pz - 0.1, px + 0.1, pz + 0.1, px - 0.1, pz + 0.1]), g, y0, { tree: true, noCam: true });
     }
-  }
+  } };
 
+  emitBuildings(map.buildings);
+  emitCanopies(map.canopies || []);
+  PASS = 'roads';
   if (opts.extra) opts.extra(tileOf, STYLE);
+  PASS = 'far';
 
-  // one LOD per tile: near = walls, roofs, streets + windows; far = the same with painted windows
+  // one LOD per tile: near = the streets (kept) and the buildings in detail (streamed in);
+  // far = all of it with painted windows
   const lods = [];
   for (const t of tiles.values()) {
     const near = new THREE.Group();
-    const w = t.wall.mesh(facadeMat), win = t.win.mesh(winMat, false);
-    if (w) near.add(w);
-    if (win) near.add(win);
+    const rw = t.roadWall.mesh(facadeMat), rwin = t.roadWin.mesh(winMat, false);
+    if (rw) near.add(rw);
+    if (rwin) near.add(rwin);
     const far = t.far.mesh(facadeMat);
     const lod = new THREE.LOD();
     lod.addLevel(near, 0);
-    if (far) lod.addLevel(far, 230);
+    if (far) lod.addLevel(far, NEAR_LOD);
     lod.autoUpdate = true;
     // LOD distance is measured to the object's position: put it at the tile centre
     // (the meshes do not update their own matrices: do it here, or the far level is drawn displaced)
@@ -727,6 +759,62 @@ export function buildBuildings(scene, map, terrain, polys, T, opts) {
     lod.position.set(t.cx, 0, t.cz);
     scene.add(lod);
     lods.push(lod);
+    t.lod = lod; t.near = near;
   }
-  return { named, lods, facadeMat, nightGlow };
+  mergeFarLevels(scene, lods);
+  // until a tile's detail is streamed in, it shows its far version at any distance
+  const streamed = [...tiles.values()].filter(t => t.lod.levels.length > 1 && (t.blds.length || t.cans.length));
+  for (const t of streamed) t.lod.levels[1].distance = 0;
+
+  // ---------------------------------------------------------------- streaming the detail
+  // The detailed version of a tile (walls with real windows, doors, shopfronts, corner boards,
+  // chimneys: most of the town's memory) exists only for the tiles near the camera. A tile is
+  // generated when the camera comes within LOAD_R of its centre, a few each frame (BUDGET_MS),
+  // the nearest first, and dropped beyond DROP_R. The LOD shows the detail from NEAR_LOD in,
+  // so there is LOAD_R - NEAR_LOD of warning: at a scooter's top speed, several seconds. A tile
+  // that is already inside NEAR_LOD (after a jump: the sky camera, Fløibanen, a respawn) is
+  // generated at once.
+  const LOAD_R = 330, DROP_R = 480, BUDGET_MS = 6;
+  const _p = new THREE.Vector3();
+  const generate = (t) => {
+    PASS = 'near'; SINK = noSink;
+    t.nw = new Batch(true); t.nwin = new Batch(false);
+    t.nearSink = { wall: t.nw, win: t.nwin, far: NULL, roof: t.nw };
+    try { emitBuildings(t.blds); emitCanopies(t.cans); }
+    finally { PASS = 'far'; SINK = realSink; }
+    for (const m of [t.nw.mesh(facadeMat), t.nwin.mesh(winMat, false)]) if (m) { t.near.add(m); t.meshes.push(m); }
+    t.nw = t.nwin = t.nearSink = null;
+    t.loaded = true;
+    t.lod.levels[1].distance = NEAR_LOD;
+  };
+  const drop = (t) => {
+    for (const m of t.meshes) { t.near.remove(m); m.geometry.dispose(); }
+    t.meshes.length = 0;
+    t.loaded = false;
+    t.lod.levels[1].distance = 0;
+  };
+  let pending = 0;
+  const streaming = {
+    tiles: streamed,
+    loaded: () => streamed.filter(t => t.loaded).length,
+    idle: () => pending === 0,
+    update(camera) {
+      camera.getWorldPosition(_p);
+      const want = [];
+      for (const t of streamed) {
+        const d = Math.hypot(_p.x - t.cx, _p.y, _p.z - t.cz);
+        if (t.loaded) { if (d > DROP_R) drop(t); }
+        else if (d < LOAD_R) want.push([d, t]);
+      }
+      want.sort((a, b) => a[0] - b[0]);
+      const t0 = performance.now();
+      let i = 0;
+      for (; i < want.length; i++) {
+        if (want[i][0] > NEAR_LOD && i > 0 && performance.now() - t0 > BUDGET_MS) break;
+        generate(want[i][1]);
+      }
+      pending = want.length - i;
+    },
+  };
+  return { named, lods, facadeMat, nightGlow, streaming };
 }

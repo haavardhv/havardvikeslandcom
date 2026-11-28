@@ -3,7 +3,7 @@
 // shape), the bus stops with their shelters, and the city-bike stations.
 // prepareStreet(map) takes the kiosks out of the generic builder; buildStreet() models them.
 import * as THREE from '../vendor/three.module.min.js';
-import { Geo } from './engine.js';
+import { Geo, markStatic } from './engine.js';
 
 const FONT = '"Archivo", "Arial Narrow", sans-serif';
 // kiosk chains: fascia colour, lettering, and an accent
@@ -156,7 +156,7 @@ export function buildStreet(scene, map, S, { terrain, polys, onRoad }) {
         const bx = s.x - dx * 0.6, bz = s.z - dz * 0.6, tx = dz, tz = -dx;
         for (const e of [-1.6, 1.6]) G.obox(frameM, bx + tx * e - dx * 0.55, gy + 1.2, bz + tz * e - dz * 0.55, 0.08, 2.4, 0.08, 0, ang, 0);
         G.obox(roofM, bx, gy + 2.45, bz, 3.6, 0.1, 1.5, 0, ang + Math.PI / 2, 0);
-        const back = new THREE.Mesh(new THREE.BoxGeometry(3.3, 1.9, 0.03), glass); back.position.set(bx - dx * 0.6, gy + 1.25, bz - dz * 0.6); back.rotation.y = ang; scene.add(back);
+        const back = new THREE.Mesh(new THREE.BoxGeometry(3.3, 1.9, 0.03), glass); back.position.set(bx - dx * 0.6, gy + 1.25, bz - dz * 0.6); back.rotation.y = ang; scene.add(markStatic(back));
         G.obox(std({ color: 0x9b6a3c }), bx - dx * 0.35, gy + 0.46, bz - dz * 0.35, 1.8, 0.06, 0.35, 0, ang + Math.PI / 2, 0);
         polys.add(Float32Array.from([bx - 0.2, bz - 0.2, bx + 0.2, bz - 0.2, bx + 0.2, bz + 0.2, bx - 0.2, bz + 0.2]), gy - 1, gy + 2.5, { tree: true, noCam: true });
       }
@@ -269,6 +269,6 @@ export function buildStreet(scene, map, S, { terrain, polys, onRoad }) {
     }
   }
 
-  G.build(scene);
+  G.build(scene, { cell: 400, far: 900 });
   return { update(lamp) { for (const [m, d, n] of glow) m.emissiveIntensity = d + (n - d) * lamp; } };
 }

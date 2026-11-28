@@ -5,6 +5,7 @@ import { loadMapData, buildCity, PolyWorld } from './city.js';
 import { buildHouse6 } from './house6.js';
 import { buildOffice, officeFrame } from './office.js';
 import { Physics } from './physics.js';
+import { culler, markStatic, batchStatic } from './engine.js';
 import { Humanoid, Gull, makeScooter, makeItem, makeMarker, makeArrow, makePistol, PEOPLE, SCOOTER_LAMP } from './actors.js';
 import { Audio, lineDur } from './audio.js';
 import { stylePlaceBuildings, buildPlaces } from './places.js';
@@ -45,6 +46,8 @@ let pixelRatio = maxRatio;
 renderer.setPixelRatio(pixelRatio);
 
 const scene = new THREE.Scene();
+// distance culling for the things there are thousands of (engine.js), before every render
+scene.onBeforeRender = (r, s, cam) => culler.update(cam);
 const camera = new THREE.PerspectiveCamera(64, innerWidth / innerHeight, 0.08, 3000);
 function resize() {
   renderer.setSize(innerWidth, innerHeight, false);
@@ -288,8 +291,10 @@ phys.addLocal(court.world, COURT.ox, COURT.oz, COURT.ux, COURT.uz);
 const OFFICE_CENTRE = OL2V(...office.centre);
 // the three interior lights hang wherever you are: in no. 6, or at the office
 let lightsAt = 'house';
+const HOUSE_CENTRE = L2V(H.W / 2, H.FU, H.D / 2);
 function updateInteriorLights() {
   officeGroup.visible = camera.position.distanceTo(OFFICE_CENTRE) < 70;
+  { const near = camera.position.distanceTo(HOUSE_CENTRE) < 120; if (house.interior[0] && house.interior[0].visible !== near) for (const m of house.interior) m.visible = near; }
   pubGroup.visible = camera.position.distanceTo(PUB_CENTRE) < 70;
   const want = inOffice(player.pos) || inOffice(camera.position) ? 'office' : inPub(player.pos) || inPub(camera.position) ? 'pub' : 'house';
   if (want === lightsAt) return;
@@ -1903,6 +1908,7 @@ const scooters = [];
 function addScooter(x, z, heading) {
   const obj = makeScooter();
   scene.add(obj);
+  culler.add(obj, 250, { moving: true, radius: 1 });     // smaller than a few pixels beyond that
   const s = { obj, pos: new THREE.Vector3(x, 0, z), heading, speed: 0, vy: 0, home: [x, z, heading], tilt: 0, lean: 0 };
   s.pos.y = world.floorAt(x, z, 100);
   scooters.push(s);
@@ -2484,7 +2490,10 @@ const umbrellaObjs = UMBRELLAS.map(([name, x, z, yy], i) => {
 });
 function updateUmbrellas(dt, time) {
   for (const u of umbrellaObjs) {
-    if (!u.o.visible) continue;
+    if (!u.o.visible) continue;           // visible: not found yet
+    // beyond 250 m it is a speck: hide its meshes (not u.o, whose visibility means not found yet)
+    const near = u.o.position.distanceToSquared(camera.position) < 250 * 250;
+    if (u.o.children[0] && u.o.children[0].visible !== near) for (const c of u.o.children) c.visible = near;
     u.o.rotation.y += dt;
     u.o.position.y = u.base + 0.15 + Math.sin(time * 2 + u.i) * 0.08;
     const dx = u.o.position.x - player.pos.x, dz = u.o.position.z - player.pos.z, dy = u.base - player.pos.y;
@@ -3226,19 +3235,20 @@ const BAKERY = (() => {
   scene.add(awning);
   return { door, heading: Math.atan2(nx, nz) };
 })();
-// Fisketorget: a few market stalls on the quay
+// Fisketorget: a few market stalls on the quay (materials made once, so they batch: engine.js)
+const stallM = { table: new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.5, metalness: 0.4 }), pole: new THREE.MeshStandardMaterial({ color: 0x333333 }), roof: {} };
 for (const [x, z, c] of [[-449, -219, 0xd23a2b], [-445, -228, 0xf4f1ea], [-452, -233, 0x2c4c7a], [-441, -214, 0xf4f1ea]]) {
   const y = world.floorAt(x, z, 50);
   const g = new THREE.Group();
-  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.4, 1.0, 4), new THREE.MeshStandardMaterial({ color: c, roughness: 0.7 }));
+  const roof = new THREE.Mesh(new THREE.ConeGeometry(2.4, 1.0, 4), stallM.roof[c] || (stallM.roof[c] = new THREE.MeshStandardMaterial({ color: c, roughness: 0.7 })));
   roof.position.y = 2.7; roof.rotation.y = Math.PI / 4;
-  const table = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 1.2), new THREE.MeshStandardMaterial({ color: 0x8a8f96, roughness: 0.5, metalness: 0.4 }));
+  const table = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.9, 1.2), stallM.table);
   table.position.y = 0.45;
   g.add(roof, table);
-  for (const [px, pz] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) { const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.3, 5), new THREE.MeshStandardMaterial({ color: 0x333333 })); pole.position.set(px, 1.15, pz); g.add(pole); }
+  for (const [px, pz] of [[-1.5, -1.5], [1.5, -1.5], [-1.5, 1.5], [1.5, 1.5]]) { const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 2.3, 5), stallM.pole); pole.position.set(px, 1.15, pz); g.add(pole); }
   g.position.set(x, y, z); g.rotation.y = 0.35;
   g.traverse(o => { if (o.isMesh) o.castShadow = true; });
-  scene.add(g);
+  scene.add(markStatic(g));
   world.polys.add(Float32Array.from([x - 1.3, z - 0.6, x + 1.3, z - 0.6, x + 1.3, z + 0.6, x - 1.3, z + 0.6]), y - 1, y + 0.9, {});
 }
 
@@ -4027,6 +4037,9 @@ $('reset').addEventListener('click', () => {
   });
 });
 
+// everything marked static is built by now: merge it into a few meshes (engine.js)
+batchStatic(scene);
+
 // ------------------------------------------------------------------ main loop
 let last = performance.now(), time = 0, frameAvg = 16, adaptT = 0, gpsT = 0, frameNo = 0;
 renderer.shadowMap.autoUpdate = false;
@@ -4213,6 +4226,8 @@ function frame(now) {
     if (camera.near !== near) { camera.near = near; camera.updateProjectionMatrix(); }
   }
   city.water.material.normalMap.offset.set(time * 0.004, time * 0.0025);
+  // the buildings' detail near the camera (buildings.js)
+  city.streaming.update(camera);
   renderer.render(scene, camera);
 
   // adaptive resolution
@@ -4231,4 +4246,4 @@ $('play').disabled = false;
 $('play').textContent = save.mission > 0 ? (save.mission >= MISSIONS.length ? 'Free roam' : 'Continue') : 'Play';
 
 // debug hooks for testing
-window.__gt = { startActivity, leaveActivity, act: () => act, ACTS, LOCALS, pub, pubGroup, PUB_STREET, PUB_FLOOR, takePubDoor, inPub, COURT, COURT_Y, courtGroup, PP2V, CV, combo, landmarks, shopSigns, harbour, traffic, openMap, closeMap, setWaypoint, clearWaypoint, waypoint: () => waypoint, wpGps: () => wpGps, bm, gameTime: () => time, nightPassenger, tryPickup, quietHere, places, street, tram, dive, funiState, FUNI_DOOR, funiHere, takeFuni, startSkydive, JUMP, gun, shoot, toggleGun, brolly, cycleHand, npcs, turbo, clock, dayState, nightPeople, lampLights, audio, switchTo, swapTo, mates: () => housemates, active: () => active, OUT_SPOTS, offer: () => offer, acceptOffer, declineOffer, makeOffer, scene, renderer, camera, player, cam, world, state, startMission, save, weather, scooters, gulls, mission: () => mission, startGame, raiseAlarm, ending, L2V, L2W, W2L, H, house, city, route, BAKERY, CHECKPOINTS: () => CHECKPOINTS, inHouse, housemates, PLACES, hitPlayer, dropBolle, bolle: () => ({ drop: bolleDrop, carrying: !!player.carrying }) };
+window.__gt = { streaming: city.streaming, startActivity, leaveActivity, act: () => act, ACTS, LOCALS, pub, pubGroup, PUB_STREET, PUB_FLOOR, takePubDoor, inPub, COURT, COURT_Y, courtGroup, PP2V, CV, combo, landmarks, shopSigns, harbour, traffic, openMap, closeMap, setWaypoint, clearWaypoint, waypoint: () => waypoint, wpGps: () => wpGps, bm, gameTime: () => time, nightPassenger, tryPickup, quietHere, places, street, tram, dive, funiState, FUNI_DOOR, funiHere, takeFuni, startSkydive, JUMP, gun, shoot, toggleGun, brolly, cycleHand, npcs, turbo, clock, dayState, nightPeople, lampLights, audio, switchTo, swapTo, mates: () => housemates, active: () => active, OUT_SPOTS, offer: () => offer, acceptOffer, declineOffer, makeOffer, scene, renderer, camera, player, cam, world, state, startMission, save, weather, scooters, gulls, mission: () => mission, startGame, raiseAlarm, ending, L2V, L2W, W2L, H, house, city, route, BAKERY, CHECKPOINTS: () => CHECKPOINTS, inHouse, housemates, PLACES, hitPlayer, dropBolle, bolle: () => ({ drop: bolleDrop, carrying: !!player.carrying }) };

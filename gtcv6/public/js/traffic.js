@@ -10,6 +10,7 @@
 // in front, and brakes for you. At night the headlights are on.
 import * as THREE from '../vendor/three.module.min.js';
 import { carGeometry } from './city.js';
+import { culler } from './engine.js';
 
 function tex(w, h, draw, srgb = true) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -275,6 +276,7 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
     if (frontM) { const pool = new THREE.Mesh(poolG(4, 13), poolM); pool.rotation.y = Math.PI; pool.position.z = len / 2; g.add(pool); }
     g.rotation.order = 'YXZ';
     scene.add(g);
+    culler.add(g, 700, { moving: true, radius: len / 2 });
     return g;
   };
   const buses = [];
@@ -293,7 +295,7 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
     const secs = opts.artic
       ? [{ g: section(11, fm, false), len: 11, off: 0 }, { g: section(7, null, true), len: 7, off: -9.9 }]
       : [{ g: section(12, fm, true), len: 12, off: 0 }];
-    if (opts.artic) { const j = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.7, 1.2), darkM); scene.add(j); secs.joint = j; }
+    if (opts.artic) { const j = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.7, 1.2), darkM); scene.add(j); secs.joint = j; culler.add(j, 700, { moving: true, radius: 1 }); }
     if (opts.trolley) {
       const poles = new THREE.Group();
       for (const w of [-0.3, 0.3]) { const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 6.4, 5), darkM); pole.position.set(w, 3.2 + 1.3, -2.1); pole.rotation.x = -1.15; poles.add(pole); }

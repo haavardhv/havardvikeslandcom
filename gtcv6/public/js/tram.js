@@ -5,6 +5,7 @@
 // line under the roof, and the orange-red cab round a huge black windscreen with the amber
 // "1 Bergen lufthavn" display.
 import * as THREE from '../vendor/three.module.min.js';
+import { splitInstances, markStatic } from './engine.js';
 
 const COLORS = { body: 0xeceeef, band: 0x16191c, accent: 0xe4532a, skirt: 0x4a4f55, roof: 0xc4c8cc };
 const GAUGE = 1.435;
@@ -99,7 +100,8 @@ export function buildTram(scene, data, { terrain, polys }) {
   // horizontal arm out over the track, and the contact wire 5.9 m over each rail pair
   {
     const mastM = std({ color: 0x8e9499, metalness: 0.6, roughness: 0.45 });
-    const mastG = new THREE.Group(); scene.add(mastG);
+    // one instance per mast and per arm (they were a mesh each: hundreds of draw calls)
+    const mastAt = [], armAt = [], _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _up = new THREE.Vector3(0, 1, 0);
     const wires = [];
     const placed = [];
     const lightTracks = data.tracks.filter((t, i) => i < (data.nLight ?? data.tracks.length));
@@ -120,14 +122,17 @@ export function buildTram(scene, data, { terrain, polys }) {
         if (polys.nearBuilding(mx, mz, 0.4)) continue;
         placed.push([mx, mz]);
         const gy = ground(mx, mz), reach = Math.min(dPlus, dMinus) < 6 ? 6.4 : 3.0;      // over both tracks, or one
-        const mast = new THREE.Mesh(new THREE.BoxGeometry(0.26, 7.6, 0.26), mastM); mast.position.set(mx, gy + 3.8, mz); mast.castShadow = true; mastG.add(mast);
-        for (const y of [6.3, 7.1]) {
-          const arm = new THREE.Mesh(new THREE.BoxGeometry(0.07, 0.07, reach), mastM);
-          arm.position.set(mx - nx * side * reach / 2, gy + y, mz - nz * side * reach / 2); arm.rotation.y = Math.atan2(nx, nz); mastG.add(arm);
-        }
+        mastAt.push(new THREE.Matrix4().makeTranslation(mx, gy + 3.8, mz));
+        for (const y of [6.3, 7.1])
+          armAt.push(new THREE.Matrix4().compose(_p.set(mx - nx * side * reach / 2, gy + y, mz - nz * side * reach / 2), _q.setFromAxisAngle(_up, Math.atan2(nx, nz)), _s.set(1, 1, reach)));
         polys.add(Float32Array.from([mx - 0.15, mz - 0.15, mx + 0.15, mz - 0.15, mx + 0.15, mz + 0.15, mx - 0.15, mz + 0.15]), gy - 1, gy + 7.6, { tree: true, noCam: true });
       }
     }
+    const masts = new THREE.InstancedMesh(new THREE.BoxGeometry(0.26, 7.6, 0.26), mastM, Math.max(1, mastAt.length));
+    mastAt.forEach((m, i) => masts.setMatrixAt(i, m)); masts.count = mastAt.length; masts.castShadow = true;
+    const arms = new THREE.InstancedMesh(new THREE.BoxGeometry(0.07, 0.07, 1), mastM, Math.max(1, armAt.length));
+    armAt.forEach((m, i) => arms.setMatrixAt(i, m)); arms.count = armAt.length;
+    scene.add(splitInstances(masts, { cell: 400, far: 700 }), splitInstances(arms, { cell: 400, far: 400 }));
     const wg = new THREE.BufferGeometry().setFromPoints(wires.map(w => new THREE.Vector3(...w)));
     scene.add(new THREE.LineSegments(wg, new THREE.LineBasicMaterial({ color: 0x2a2d30 })));
   }
@@ -144,6 +149,9 @@ export function buildTram(scene, data, { terrain, polys }) {
   const insideFlat = (p, x, z) => { let c = false; for (let i = 0, n = p.length / 2, j = n - 1; i < n; j = i++) { const xi = p[i * 2], zi = p[i * 2 + 1], xj = p[j * 2], zj = p[j * 2 + 1]; if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) c = !c; } return c; };
   const steel = std({ color: 0x40464c, metalness: 0.6, roughness: 0.4 });
   const glass = new THREE.MeshStandardMaterial({ color: 0xcfe0e8, roughness: 0.05, metalness: 0.1, transparent: true, opacity: 0.35, depthWrite: false });
+  // the shelters' materials, made once so the shelters can be batched together (engine.js)
+  const shRoofM = std({ color: 0x2f3236, roughness: 0.6 }), shLightM = std({ color: 0xfff2d6, emissive: 0xffe2b0, emissiveIntensity: 0.6 });
+  const shPanelM = std({ color: COLORS.accent, emissive: COLORS.accent, emissiveIntensity: 0.25 }), benchM = std({ color: 0x9b6a3c });
   const seen = new Set();
   for (const pl of data.platforms) {
     const pts = [];
@@ -157,7 +165,7 @@ export function buildTram(scene, data, { terrain, polys }) {
     const geo = new THREE.ExtrudeGeometry(shape, { depth: top - gmin + 0.4, bevelEnabled: false });
     geo.rotateX(-Math.PI / 2); geo.translate(0, gmin - 0.4, 0);
     const slab = new THREE.Mesh(geo, [concrete, concrete]); slab.receiveShadow = true; slab.castShadow = true;
-    scene.add(slab);
+    scene.add(markStatic(slab));
     polys.add(Float32Array.from(pl.p), gmin - 0.4, top, { kind: 'flat', walk: true, noCam: true });
     // the long axis: the longest edge
     let best = 0, ax = 1, az = 0;
@@ -175,23 +183,23 @@ export function buildTram(scene, data, { terrain, polys }) {
       if (!insideFlat(pl.p, mx + nx * 0.3, mz + nz * 0.3)) { nx = -nx; nz = -nz; }        // n: into the platform
       const e = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.03, l), edgeM);
       e.position.set(mx + nx * 0.15, top + 0.012, mz + nz * 0.15); e.rotation.y = Math.atan2(b.x - a.x, b.y - a.y);
-      scene.add(e);
+      scene.add(markStatic(e));
       if (l < 4) continue;
       const tac = new THREE.Mesh(new THREE.BoxGeometry(0.6, 0.03, l - 0.6), tactileM);
       tac.position.set(mx + nx * 0.75, top + 0.013, mz + nz * 0.75); tac.rotation.y = e.rotation.y;
-      scene.add(tac);
+      scene.add(markStatic(tac));
     }
     if (best < 12) continue;
     // a glass shelter on posts, and the name on an orange sign
     const sh = new THREE.Group(); sh.position.set(cx, top, cz); sh.rotation.y = rot;
     const L = Math.min(12, best * 0.4);
     for (const z of [-L / 2 + 0.3, L / 2 - 0.3]) for (const x of [-0.6]) { const post = new THREE.Mesh(new THREE.BoxGeometry(0.1, 2.6, 0.1), steel); post.position.set(x, 1.3, z); post.castShadow = true; sh.add(post); }
-    const roof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, L + 0.4), std({ color: 0x2f3236, roughness: 0.6 })); roof.position.set(-0.1, 2.7, 0); roof.castShadow = true; sh.add(roof);
-    const light = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.02, L), std({ color: 0xfff2d6, emissive: 0xffe2b0, emissiveIntensity: 0.6 })); light.position.set(-0.1, 2.61, 0); sh.add(light);
-    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.1, 1.2), std({ color: COLORS.accent, emissive: COLORS.accent, emissiveIntensity: 0.25 })); panel.position.set(-0.6, 1.25, -L / 2 + 0.9); sh.add(panel);
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.16, L + 0.4), shRoofM); roof.position.set(-0.1, 2.7, 0); roof.castShadow = true; sh.add(roof);
+    const light = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.02, L), shLightM); light.position.set(-0.1, 2.61, 0); sh.add(light);
+    const panel = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.1, 1.2), shPanelM); panel.position.set(-0.6, 1.25, -L / 2 + 0.9); sh.add(panel);
     const beam = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, L), steel); beam.position.set(-0.6, 2.6, 0); sh.add(beam);
     const back = new THREE.Mesh(new THREE.BoxGeometry(0.04, 1.9, L * 0.6), glass); back.position.set(-0.6, 1.2, 0); sh.add(back);
-    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 2.4), std({ color: 0x9b6a3c })); bench.position.set(-0.3, 0.45, 0); sh.add(bench);
+    const bench = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.08, 2.4), benchM); bench.position.set(-0.3, 0.45, 0); sh.add(bench);
     if (pl.n && !seen.has(pl.n.split(' ')[0])) {
       seen.add(pl.n.split(' ')[0]);
       const name = pl.n.replace(/\s*\(?[A-Z]\)?$/, '');
@@ -199,7 +207,7 @@ export function buildTram(scene, data, { terrain, polys }) {
       const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 8), steel); pole.position.set(0.6, 1.6, L / 2 + 0.8); sh.add(pole);
       const sign = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.45, 1.8), [sm, sm, steel, steel, steel, steel]); sign.position.set(0.6, 3.0, L / 2 + 0.8); sh.add(sign);
     }
-    scene.add(sh);
+    scene.add(markStatic(sh));
   }
 
   // ------------------------------------------------ the tram
