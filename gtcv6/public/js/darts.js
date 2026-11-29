@@ -230,5 +230,7 @@ export class DartsGame {
   dispose() {
     this.g.removeFromParent();
     this.env.me.fig.root.visible = true;
+    const cam = this.env.camera;
+    cam.fov = this.fovWas; cam.updateProjectionMatrix();
   }
 }

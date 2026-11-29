@@ -152,7 +152,9 @@ export class PoolGame {
   score() {
     const s = this.sides, left = g => g ? this.balls.filter(b => b.on && groupOf(b.n) === g).length : null;
     const sub = i => { const g = s[i].group; if (!g) return 'Open table'; const n = left(g); return n ? `${GROUP_NAME[g]} · ${n} left` : 'On the black'; };
-    this.env.ui.setScore([{ name: s[0].name, score: '', col: s[0].col, sub: sub(0) }, { name: s[1].name, score: '', col: s[1].col, sub: sub(1) }], this.phase === 'over' ? -1 : this.turn);
+    // the score: how many of their group each has potted
+    const potted = i => s[i].group ? 7 - left(s[i].group) : '';
+    this.env.ui.setScore([{ name: s[0].name, score: potted(0), col: s[0].col, sub: sub(0) }, { name: s[1].name, score: potted(1), col: s[1].col, sub: sub(1) }], this.phase === 'over' ? -1 : this.turn);
   }
   hintAim() {
     this.env.ui.hint(this.env.touch ? 'Drag to aim · hold, then let go to shoot' : 'Move the mouse to aim · hold the button and let go to shoot · <kbd>A</kbd><kbd>D</kbd> fine aim');
@@ -251,6 +253,15 @@ export class PoolGame {
     for (const n of sh.potted) this.balls[n].on = false;
     if (sh.scratch) this.balls[0].on = false;
     const who = this.turn === 0 ? 'You' : this.sides[1].name;
+    // the black on the break comes back up on the foot spot, and the game goes on
+    if (sh.potted.includes(8) && !this.broken) {
+      sh.potted = sh.potted.filter(n => n !== 8);
+      const b8 = this.balls[8];
+      b8.on = true; b8.pocket = null; b8.sink = 0; b8.vx = b8.vz = 0; b8.mesh.visible = true;
+      b8.x = HX / 2; b8.z = 0;
+      for (let k = 0; k < 40 && this.balls.some(b => b !== b8 && b.on && !b.pocket && Math.hypot(b.x - b8.x, b.z - b8.z) < 2.1 * R); k++) b8.x += 2.1 * R;
+      this.env.ui.msg('The black on the break · back on the spot', 2);
+    }
     // the black
     if (sh.potted.includes(8)) {
       const win = onBlack && !sh.scratch && legalFirst(sh.first);

@@ -1,7 +1,8 @@
 // One collision interface over the three kinds of world geometry:
 //  - the terrain heightfield (Kartverket DTM),
 //  - building outlines (OpenStreetMap) as polygon prisms,
-//  - box worlds in a local, rotated frame (house 6 and its terrace).
+//  - box worlds in a local, rotated frame (house 6 and its terrace),
+//  - bridge decks (bridges.js), set as `bridges` once they are built.
 import * as THREE from '../vendor/three.module.min.js';
 
 export class Physics {
@@ -41,6 +42,7 @@ export class Physics {
     if (g > -1e8 && (g <= y + step || g - y < 2.5)) { best = g; kind = 'terrain'; }
     const r = this.polys.roofAt(x, z, y, step);
     if (r > best) { best = r; kind = 'roof'; }
+    if (this.bridges) { const b = this.bridges.deckAt(x, z, y, step); if (b > best) { best = b; kind = 'bridge'; } }
     for (const L of this.locals) {
       if (!this._near(L, x, z, 0.1)) continue;
       const dx = x - L.ox, dz = z - L.oz;

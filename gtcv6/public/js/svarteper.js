@@ -1,21 +1,30 @@
-// Svarteper round the coffee table at Cappes vei 6: the five of you on the sofas, a pack of 52
-// with the jack of clubs taken out, so the jack of spades has no partner. He is Svarteper.
+// Svarteper round the coffee table at Cappes vei 6: the five of you on the sofas, with a proper
+// Svarteper deck, not a pack of cards. It has eighteen pairs of picture cards (here from round
+// town: the gull, the fisherman, Fløibanen, the pølse, the umbrella and the rest) and one card
+// with no partner: Svarteper himself, a black cat in a top hat.
 //
-// Everyone is dealt the pack and lays down their pairs (same value, same colour: the two red
-// sevens make a pair, as do the two black ones). Then each in turn draws a card, face down, from
-// the next player round the table, lays down any pair it makes, and passes on. Whoever runs out
-// of cards is out. The one left holding Svarteper gets a smudge of soot on the nose.
+// Everyone is dealt the deck and lays down their pairs (two of the same picture). Then each in
+// turn draws a card, face down, from the next player round the table, lays down any pair it
+// makes, and passes on. Whoever runs out of cards is out. The one left holding Svarteper gets a
+// smudge of soot on the nose.
 //
 // The 3D room is the backdrop: the hands are laid out over it, each in front of its player, at
 // the screen position of a point on the table (env.players[i].spot).
 import * as THREE from '../vendor/three.module.min.js';
 import { pick } from './activity.js';
 
-const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-const SUITS = [['♠', 'b'], ['♣', 'b'], ['♥', 'r'], ['♦', 'r']];
-const isPeter = c => c.r === 'J' && c.s === '♠';
-const key = c => c.r + c.col;
-const order = c => RANKS.indexOf(c.r) * 4 + SUITS.findIndex(s => s[0] === c.s);
+// the pairs: name, picture, colour of the card's frame
+export const PICTURES = [
+  ['Måka', '🐦', '#5b8db8'], ['Fiskeren', '🎣', '#2f6d8a'], ['Bakeren', '🥐', '#c98a3a'], ['Brann', '⚽', '#c8232c'],
+  ['Paraplyen', '☂️', '#7a4fa0'], ['Fløibanen', '🚡', '#2f6db5'], ['Pølsa', '🌭', '#d0632a'], ['Bussen', '🚌', '#e0712c'],
+  ['Sparkesykkelen', '🛴', '#2bb673'], ['Hvalen', '🐋', '#3a6ea8'], ['Krabben', '🦀', '#c4462e'], ['Turisten', '📸', '#6b7280'],
+  ['Regnet', '🌧️', '#4f6e86'], ['Ulriken', '⛰️', '#4f7a58'], ['Seilbåten', '⛵', '#1f6a8a'], ['Kongen', '👑', '#c9a227'],
+  ['Studenten', '🎓', '#2a2e3a'], ['Trollet', '👹', '#6a8a3a'],
+];
+const PETER = { t: -1, n: 'Svarteper', e: '🐈‍⬛', id: 'peter' };
+const isPeter = c => c.t === -1;
+const key = c => c.t;
+const order = c => c.t < 0 ? 99 : c.t;
 
 const LINES = {
   gotPeter: ['Æsj.', 'Neeei…', 'Hmm.', 'Typisk.'],
@@ -37,16 +46,18 @@ export class SvartePerGame {
       const h = document.createElement('div');
       h.className = 'sp-hand' + (p.i === 0 ? ' sp-me' : ' sp-opp');
       h.style.setProperty('--c', p.col);
-      h.innerHTML = `<div class="sp-name">${p.face ? `<img src="${p.face}" alt="">` : ''}<span>${p.i === 0 ? 'You' : p.name}</span><em></em></div><div class="sp-cards"></div>`;
+      // how often each has been left holding Svarteper (env.soot, kept by game.js)
+      const soot = (env.soot && env.soot[p.id]) || 0;
+      h.innerHTML = `<div class="sp-name">${p.face ? `<img src="${p.face}" alt="">` : ''}<span>${p.i === 0 ? 'You' : p.name}</span><em></em>${soot ? `<u title="Times left holding Svarteper">🎩×${soot}</u>` : ''}</div><div class="sp-cards"></div>`;
       L.appendChild(h);
       p.el = h; p.cardsEl = h.querySelector('.sp-cards'); p.countEl = h.querySelector('em');
     }
     this.pile = document.createElement('div'); this.pile.className = 'sp-pile';
     L.appendChild(this.pile);
     env.ui.layer.appendChild(L);
-    // the pack: 52 less the jack of clubs, shuffled and dealt round from your left
-    const deck = [];
-    for (const r of RANKS) for (const [s, col] of SUITS) if (!(r === 'J' && s === '♣')) deck.push({ r, s, col, id: r + s });
+    // the deck: two of every picture and Svarteper, shuffled and dealt round from your left
+    const deck = [{ ...PETER }];
+    PICTURES.forEach(([n, e, col], t) => { for (const k of [0, 1]) deck.push({ t, n, e, col, id: t + '-' + k }); });
     for (let i = deck.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [deck[i], deck[j]] = [deck[j], deck[i]]; }
     deck.forEach((c, k) => P[(k + 1) % P.length].hand.push(c));
     this.q = [];
@@ -65,7 +76,7 @@ export class SvartePerGame {
   shuffleHand(p) { const h = p.hand; for (let i = h.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [h[i], h[j]] = [h[j], h[i]]; } }
   cardHTML(c, extra = '') {
     if (!c) return `<div class="card back${extra}"></div>`;
-    return `<div class="card ${c.col === 'r' ? 'red' : ''}${isPeter(c) ? ' peter' : ''}${extra}" data-id="${c.id}"><b>${c.r}<span>${c.s}</span></b><i>${c.s}</i>${isPeter(c) ? '<small>Svarteper</small>' : ''}<b class="bot">${c.r}</b></div>`;
+    return `<div class="card pic${isPeter(c) ? ' peter' : ''}${extra}" data-id="${c.id}"${isPeter(c) ? '' : ` style="--f:${c.col}"`}><i>${c.e}</i><small>${c.n}</small></div>`;
   }
   render() {
     for (const p of this.P) {

@@ -38,9 +38,9 @@ function pathOf(flat) {
   return { P, D, len: D[D.length - 1], at };
 }
 
-export function buildTram(scene, data, { terrain, polys }) {
+export function buildTram(scene, data, { terrain, polys, ground: gnd }) {
   if (!data || !data.route || data.route.length < 4) return { update() {}, sections: [] };
-  const ground = (x, z) => terrain.height(x, z);
+  const ground = gnd || ((x, z) => terrain.height(x, z));   // on its own bridges over the water (bridges.js)
 
   // ------------------------------------------------ rails: two steel ribbons per track, sampled every 2 m
   {

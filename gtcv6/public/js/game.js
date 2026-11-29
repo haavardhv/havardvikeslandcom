@@ -13,6 +13,7 @@ import { prepareLandmarks, buildLandmarks } from './landmarks.js';
 import { buildShopSigns } from './signs.js';
 import { prepareStreet, buildStreet } from './street.js';
 import { buildHarbour } from './harbour.js';
+import { Bridges } from './bridges.js';
 import { buildTraffic } from './traffic.js';
 import { buildTram } from './tram.js';
 import { buildPub, pubFrame, PUB } from './pub.js';
@@ -504,8 +505,12 @@ const shopSigns = buildShopSigns(scene, map, { terrain: city.terrain, polys: cit
 // the kiosks, bus stops and city-bike stations
 const streetFurniture = buildStreet(scene, map, streetThings, { terrain: city.terrain, polys: city.polys, onRoad: city.onRoad });
 const harbour = buildHarbour(scene, map, { terrain: city.terrain, polys: city.polys });
+// bridges: decks over the water for OSM's bridges, boardwalks where paths cross it, Bybanen's own
+const bridges = new Bridges(map, city.terrain, city.polys);
+bridges.build(scene, T, city.polys);
+phys.bridges = bridges;
 // traffic: Skyss buses (line 6 trolleybuses under the wires, diesel buses between stops) and cars
-const traffic = buildTraffic(scene, map, { terrain: city.terrain, polys: city.polys, cars: 36 });
+const traffic = buildTraffic(scene, map, { terrain: city.terrain, polys: city.polys, cars: 36, ground: (x, z, hint) => bridges.top(x, z, hint) });
 function updateTraffic(dt) {
   const here = state.mode === 'play' && !dive.on ? { x: player.pos.x, z: player.pos.z } : null;
   traffic.update(dt, here, player.pos);
@@ -517,7 +522,7 @@ function updateTraffic(dt) {
     const c = Math.cos(sec.h), sn = Math.sin(sec.h);
     const lx = dx * c - dz * sn, lz = dx * sn + dz * c;
     const hw = sec.W / 2 + 0.35, hl = sec.len / 2 + 0.25;
-    if (Math.abs(lx) > hw || Math.abs(lz) > hl || player.pos.y - world.terrain.height(sec.x, sec.z) > 3.4) continue;
+    if (Math.abs(lx) > hw || Math.abs(lz) > hl || Math.abs(player.pos.y - (sec.y ?? world.terrain.height(sec.x, sec.z)) - 1) > 2.4) continue;
     const side = lx >= 0 ? 1 : -1, push = hw - Math.abs(lx);
     player.pos.x += c * side * push; player.pos.z -= sn * side * push;
     if (sec.v > 2 && player.knockT <= 0) {
@@ -529,7 +534,7 @@ function updateTraffic(dt) {
   }
 }
 // Bybanen: the rails, the platforms at Byparken and Kaigaten, and the tram
-const tram = buildTram(scene, map.tram, { terrain: city.terrain, polys: city.polys });
+const tram = buildTram(scene, map.tram, { terrain: city.terrain, polys: city.polys, ground: (x, z) => bridges.top(x, z, Infinity, true) });
 function updateTram(dt) {
   if (tram.update(dt) === 'bell' && Math.hypot(player.pos.x - tram.sections[0].x, player.pos.z - tram.sections[0].z) < 120) audio.tramBell();
   // don't stand in its way
@@ -541,7 +546,7 @@ function updateTram(dt) {
     const c = Math.cos(sec.h), sn = Math.sin(sec.h);
     const lx = dx * c - dz * sn, lz = dx * sn + dz * c;            // across, along
     const hw = tram.W / 2 + 0.35, hl = sec.len / 2 + 0.25;
-    if (Math.abs(lx) > hw || Math.abs(lz) > hl || player.pos.y - world.terrain.height(sec.x, sec.z) > 3.4) continue;
+    if (Math.abs(lx) > hw || Math.abs(lz) > hl || Math.abs(player.pos.y - sec.g.position.y - 1) > 2.4) continue;
     const side = lx >= 0 ? 1 : -1, push = hw - Math.abs(lx);
     player.pos.x += c * side * push; player.pos.z -= sn * side * push;
     if (Math.abs(v) > 1.5 && player.knockT <= 0) {
@@ -744,6 +749,7 @@ addEventListener('keydown', e => {
   keys[e.code] = true;
   if (state.mode === 'activity') {
     if (e.code === 'Escape') leaveActivity();
+    else if (actUI.onAgain && (e.code === 'Enter' || e.code === 'NumpadEnter')) { e.preventDefault(); actUI.onAgain(); }
     else if (act && act.game && !act.over) { act.game.key(e.code, true); if (e.code === 'Space') e.preventDefault(); }
     return;
   }
@@ -1304,7 +1310,8 @@ function updateDoors(dt) {
   updateInteriorLights();
   for (const d of [...house.doors, ...office.doors]) {
     if (!d.auto) continue;
-    const near = d.pos.distanceTo(_v2.set(player.pos.x, player.pos.y, player.pos.z)) < 2.3;
+    // they open for you, and for the boys on their way out after Svarteper
+    const near = d.pos.distanceTo(_v2.set(player.pos.x, player.pos.y, player.pos.z)) < 2.3 || CHAR_IDS.some(id => housemates[id].exit && !housemates[id].exit.wait && housemates[id].pos.distanceTo(d.pos) < 2.0);
     if (near && d.target === 0) audio.door();
     d.target = near ? 1 : 0;
     d.open = damp(d.open, d.target, 6, dt);
@@ -1648,9 +1655,10 @@ function updateHeadlight() {
 const clockText = () => { const m = Math.floor(clock.t * 24 * 60); return `${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`; };
 
 // ------------------------------------------------------------------ the night: women on the corners
-// When the lamps are on, a few women work the street corners in the centre, under the lamps
-// around Torget, Strandkaien and Vågsallmenningen. They call out as you pass and are gone by
-// morning. They come and go out of sight, so nobody pops in or out in front of you.
+// When the lamps are on, women work the street corners under the lamps: a cluster in the centre
+// around Torget, Strandkaien and Vågsallmenningen, and one here and there all over town, from
+// Nordnes and Bryggen to Nygårdshøyden, the station and Møhlenpris. They call out as you pass and
+// are gone by morning. They come and go out of sight, so nobody pops in or out in front of you.
 const NIGHT_LINES = ['Hey, handsome!', 'Nice scooter, darling.', 'Looking for company tonight?', 'Cold night, sweetheart.',
   'Lost, honey?', 'Buy a girl a bolle?', 'Not in that raincoat, love.', 'Ooh, a pistol. Scary.', 'Keep walking, cutie.'];
 const nightPeople = [];
@@ -1663,13 +1671,38 @@ const nightPeople = [];
     { hair: 0x101010, skin: 0xc68e62, night: { top: 0x3fe0d0, skirt: 0x111111, boots: 0x3fe0d0, boa: 0x111111, bag: 0x111111 } },
     { hair: 0xf2e6c2, skin: 0xf0d2bb, night: { top: 0xffd400, skirt: 0xff2f8e, boots: 0xf2f0ea, boa: 0xffd400, bag: 0xff2f8e } },
   ];
+  // more of them, mixed from the looks above
+  const base = looks.length;
+  for (let i = 0; i < 18; i++) {
+    const a = looks[i % base], b = looks[(i * 5 + 2) % base], c = looks[(i * 7 + 3) % base];
+    looks.push({ hair: b.hair, skin: c.skin, night: { top: a.night.top, skirt: b.night.skirt, boots: c.night.boots, boa: b.night.boa, bag: a.night.bag } });
+  }
   const spots = [];
+  // a corner they can stand on: at street level by a street, on dry land, away from the house
+  const ok = (x, z) => {
+    const g = world.terrain.height(x, z);
+    if (g < 1 || g > 70 || nearestNode(x, z, 25) < 0) return false;
+    const [u, v] = W2L(x, z);
+    return !(u > -20 && u < 30 && v > -20 && v < 30);
+  };
+  // the centre's corners first, 40 m apart, then the rest of town, 150 m apart, in a fixed order
   for (const sp of lampSpots) {
     const [x, , z] = sp;
-    if (x < -480 || x > -240 || z < -340 || z > -110) continue;
+    if (x < -480 || x > -240 || z < -340 || z > -110 || !ok(x, z)) continue;
     if (spots.some(o => Math.hypot(o[0] - x, o[2] - z) < 40)) continue;
     spots.push(sp);
-    if (spots.length >= looks.length) break;
+    if (spots.length >= 6) break;
+  }
+  {
+    let seed = 777;
+    const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
+    const order = lampSpots.map((sp, i) => [rnd(), i]).sort((p, q) => p[0] - q[0]).map(p => lampSpots[p[1]]);
+    for (const sp of order) {
+      if (spots.length >= looks.length) break;
+      const [x, , z] = sp;
+      if (!ok(x, z) || spots.some(o => Math.hypot(o[0] - x, o[2] - z) < 150)) continue;
+      spots.push(sp);
+    }
   }
   spots.forEach(([x, , z], i) => {
     // stand by the lamp, facing the street
@@ -1825,6 +1858,7 @@ function updateNpcs(dt) {
     if (n.active) continue;          // that one is you
     if (n.bubble) { n.bubbleT -= dt; if (n.bubbleT <= 0) { n.fig.root.remove(n.bubble); n.bubble = null; } }
     if (n.held) continue;            // playing a game with you: the game moves them
+    if (n.exit && exitWalk(n, dt)) continue;
     if (n.party) {
       n.fig.animate(dt, 0, n.party);
       n.fig.root.position.copy(n.pos);
@@ -1922,7 +1956,9 @@ addScooter(40, -265, -1.2);           // Fjellveien, by the funicular halt
 addScooter(-58, 40, 0.8);             // Asylplassen
 addScooter(-552, -410, 0.8);          // Bryggen
 // and plenty more, parked along the streets all over town (the same spots every time): at a
-// street node, a little to the side, along the street, never on steps, in the sea or in a wall
+// street node, a little to the side, along the street, never on steps, in the sea or in a wall.
+// At most three in any 200 m square, so they are spread over the whole map, not bunched in the
+// centre where the streets are thickest.
 {
   let seed = 12345;
   const rnd = () => ((seed = (seed * 16807) % 2147483647) - 1) / 2147483646;
@@ -1930,9 +1966,10 @@ addScooter(-552, -410, 0.8);          // Bryggen
   for (let i = 0; i < gAdj.length; i++) if (gAdj[i].length) cand.push(i);
   for (let i = cand.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [cand[i], cand[j]] = [cand[j], cand[i]]; }
   const probe = new THREE.Vector3();
+  const perCell = new Map(), cellKey = (x, z) => Math.floor(x / 200) + ',' + Math.floor(z / 200);
   let added = 0;
   for (const i of cand) {
-    if (added >= 34) break;
+    if (added >= 154) break;
     const j = gAdj[i][0], ex = gx(j) - gx(i), ez = gz(j) - gz(i), el = Math.hypot(ex, ez);
     if (el < 3) continue;
     const side = rnd() < 0.5 ? -1 : 1;
@@ -1942,12 +1979,14 @@ addScooter(-552, -410, 0.8);          // Bryggen
     if (!kind || kind === 'steps' || city.onSteps(x, z)) continue;
     if (city.terrain.height(x, z) < 1 || inHouse({ x, y: 30, z })) continue;
     const W = W2L(x, z); if (W[0] > -6 && W[0] < 14 && W[1] > -6 && W[1] < 16) continue;
-    if (scooters.some(s => Math.hypot(s.pos.x - x, s.pos.z - z) < 38)) continue;
+    if (scooters.some(s => Math.hypot(s.pos.x - x, s.pos.z - z) < 30) || (perCell.get(cellKey(x, z)) || 0) >= 3) continue;
+    if (city.terrain.height(x, z) > 90) continue;           // not up the mountain paths
     const y = world.floorAt(x, z, 200, 300);
     if (!(y > -50)) continue;
     probe.set(x, y, z);
     if (world.collide(probe, 0.45, 1.5, 0.3)) continue;
     addScooter(x, z, Math.atan2(ex, ez) + (rnd() < 0.5 ? 0 : Math.PI));
+    perCell.set(cellKey(x, z), (perCell.get(cellKey(x, z)) || 0) + 1);
     added++;
   }
 }
@@ -3699,7 +3738,7 @@ function swapTo(id) {
   old.active = false; old.tag.visible = true; old.left = true;
   old.pos.copy(player.pos); old.heading = player.heading; old.party = 'idle'; old.fall = 0; old.downT = 0;
   old.fig.body.rotation.x = 0;
-  nw.active = true; nw.tag.visible = false; nw.left = false;
+  nw.active = true; nw.tag.visible = false; nw.left = false; nw.exit = null;
   if (nw.bubble) { nw.fig.root.remove(nw.bubble); nw.bubble = null; }
   player.fig = nw.fig;
   nw.fig.elbows[0].add(carryHold);
@@ -3781,6 +3820,44 @@ const SP_SEATS = [[4.85, 6.35, Math.PI / 2], [5.45, 7.62, Math.PI], [6.25, 7.62,
 const pouf = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.24, 0.42, 18), new THREE.MeshStandardMaterial({ color: 0x8b8f86, roughness: 1 }));
 pouf.position.set(SP_SEATS[0][0] - 0.05, H.FU + 0.21, SP_SEATS[0][1]); pouf.castShadow = true; pouf.visible = false;
 houseGroup.add(pouf);
+// After Svarteper the boys get up one by one, say goodbye, walk out through the hall and the
+// front door, and are back at their spots in town (OUT_SPOTS)
+const SP_EXIT = [[4.1, 5.5], [2.2, 4.9], [2.0, 3.0], [1.95, 0.7], [1.95, -0.7]];
+const BYE = ['Ha det, folkens!', 'Takk for spillet!', 'Jeg stikker ut en tur.', 'Snakkes!', 'Revansj i morgen.', 'Ses på byen!'];
+function scatterMates() {
+  let k = 0;
+  for (const id of CHAR_IDS) {
+    const n = housemates[id];
+    if (n.active || n.party !== 'sit' || !inHouse(n.pos)) continue;
+    n.exit = { path: SP_EXIT.map(([u, v]) => L2V(u, H.FU, v)), i: 0, wait: 0.8 + k++ * 1.3 };
+  }
+}
+// one step of the way out; false while they are still sitting
+function exitWalk(n, dt) {
+  const ex = n.exit;
+  if (mission) { n.exit = null; if (!n.party) n.party = 'idle'; return false; }       // a mission wants them at home
+  if (ex.wait > 0) { ex.wait -= dt; if (ex.wait > 0) return false; ex.wait = 0; say(n, BYE[Math.floor(Math.random() * BYE.length)]); n.party = null; }
+  const t = ex.path[ex.i], dx = t.x - n.pos.x, dz = t.z - n.pos.z, d = Math.hypot(dx, dz), sp = 1.35;
+  if (d < 0.15) {
+    if (++ex.i >= ex.path.length) {
+      const o = OUT_SPOTS[n.id];
+      n.exit = null; n.left = false; n.party = 'idle';
+      n.pos.set(o[0], o[1], o[2]); n.heading = o[3];
+      n.fig.root.position.copy(n.pos); n.fig.root.rotation.set(0, n.heading, 0);
+      return true;
+    }
+    return exitWalk(n, 0);
+  }
+  const k = Math.min(1, sp * dt / d);
+  n.pos.x += dx * k; n.pos.z += dz * k;
+  const fl = world.floorAt(n.pos.x, n.pos.z, n.pos.y + 0.6, 0.6);
+  if (fl > -1e8) n.pos.y = damp(n.pos.y, fl, 15, dt);
+  n.heading += angDiff(n.heading, Math.atan2(dx, dz)) * Math.min(1, dt * 8);
+  n.fig.animate(dt, sp, 'walk');
+  n.fig.root.position.copy(n.pos);
+  n.fig.root.rotation.set(0, n.heading, 0);
+  return true;
+}
 let act = null;
 function sayFig(fig, text) { const n = npcs.find(m => m.fig === fig && !m.active); if (n) say(n, text); }
 function startActivity(kind) {
@@ -3792,7 +3869,11 @@ function startActivity(kind) {
   state.mode = 'activity';
   if (document.pointerLockElement) document.exitPointerLock();
   player.vel.set(0, 0, 0);
-  fadeThen(() => { if (!act) return; document.body.classList.add('in-act'); beginGame(); });
+  fadeThen(() => {
+    if (!act) return;
+    document.body.classList.add('in-act');
+    try { beginGame(); } catch (e) { console.error(e); act.leaving = false; leaveActivity(); }
+  });
 }
 // a frame for a game in the pub, at plan (x, y) with its +x along plan direction dir
 function pubFrameGroup(f) {
@@ -3802,11 +3883,25 @@ function pubFrameGroup(f) {
   pubGroup.add(g); g.updateMatrixWorld(true);
   return g;
 }
+// your record at each game, kept with the save: wins, losses, kroner won (and, for Svarteper,
+// how often each of you has been left holding him)
+const GAME_NAMES = { svarteper: 'Svarteper', pool: 'Pool', darts: 'Darts', shuffle: 'Shuffleboard', boccia: 'Boccia' };
+function gameRecord(k) {
+  save.games = save.games || {};
+  return (save.games[k] = save.games[k] || { w: 0, l: 0, kr: 0, soot: {} });
+}
+function recordText(k) {
+  const r = gameRecord(k), n = r.w + r.l;
+  if (!n) return 'First game';
+  return `Your record <b>${r.w}–${r.l}</b>` + (r.kr ? ` · <b>${r.kr} kr</b> won` : '');
+}
 function beginGame() {
   const k = act.kind;
   act.over = false;
+  actUI.record(recordText(k));
+  camera.fov = camera.aspect < 0.8 ? 78 : 64; camera.updateProjectionMatrix();
   const local = id => { const n = LOCALS[id]; n.held = true; if (n.bubble) { n.fig.root.remove(n.bubble); n.bubble = null; } return { name: n.name, fig: n.fig }; };
-  const env = { ui: actUI, audio, camera, touch: isTouch, me: { name: PEOPLE[active].name, fig: player.fig }, say: sayFig, finish: finishGame };
+  const env = { ui: actUI, audio, camera, touch: isTouch, me: { name: PEOPLE[active].name, fig: player.fig }, say: sayFig, finish: finishGame, soot: gameRecord(k).soot };
   if (act.frame) { act.frame.removeFromParent(); act.frame = null; }
   if (k === 'svarteper') {
     for (const id of CHAR_IDS) housemates[id].fig.soot(false);
@@ -3845,26 +3940,41 @@ function beginGame() {
 function finishGame(r) {
   if (!act || act.over) return;
   act.over = true;
-  if (r.kr) { save.money += r.kr; persist(); }
+  const rec = gameRecord(act.kind);
+  if (r.win) rec.w++; else rec.l++;
+  rec.kr += r.kr || 0;
+  if (r.loser) rec.soot[r.loser] = (rec.soot[r.loser] || 0) + 1;
+  if (r.kr) save.money += r.kr;
+  persist();
+  actUI.record(recordText(act.kind));
+  r = { ...r, record: `${GAME_NAMES[act.kind]}: ${rec.w} won, ${rec.l} lost` + (rec.kr ? ` · ${rec.kr} kr in all` : '') };
   if (r.loser && housemates[r.loser]) housemates[r.loser].fig.soot(true);
   later('actResult', 1.5, () => {
     if (!act || !act.over || act.leaving) return;
     if (r.win) audio.jingle(); else audio.fail();
     if (r.kr) audio.coin();
-    actUI.result(r, () => { if (!act || act.leaving) return; act.game.dispose(); actUI.clearResult(); beginGame(); }, () => leaveActivity());
+    actUI.result(r, () => {
+      if (!act || act.leaving) return;
+      try { act.game.dispose(); } catch (e) { console.error(e); }
+      actUI.clearResult();
+      try { beginGame(); } catch (e) { console.error(e); leaveActivity(); }
+    }, () => leaveActivity());
   });
 }
 function leaveActivity() {
   if (!act || act.leaving) return;
   act.leaving = true;
   fadeThen(() => {
-    if (act.game) act.game.dispose();
+    // the HUD comes back first, whatever happens to the game's own clean-up
+    actUI.close();
+    document.body.classList.remove('in-act');
+    try { if (act.game) act.game.dispose(); } catch (e) { console.error(e); }
     if (act.frame) act.frame.removeFromParent();
     for (const id in LOCALS) LOCALS[id].held = false;
     for (const id of CHAR_IDS) housemates[id].tag.visible = !housemates[id].active;
     pouf.visible = false;
-    actUI.close();
-    document.body.classList.remove('in-act');
+    // after Svarteper the boys get up and go back out into town
+    if (act.kind === 'svarteper' && !mission) scatterMates();
     resize();
     player.fig.root.visible = true;
     player.pos.copy(act.from); player.vel.set(0, 0, 0); player.heading = act.heading; player.onGround = true;
@@ -3890,7 +4000,8 @@ function placePlayer(sp) {
 function fadeThen(fn) {
   const f = $('fade');
   f.classList.add('on');
-  setTimeout(() => { fn(); setTimeout(() => f.classList.remove('on'), 150); }, 650);
+  // the screen comes back even if fn fails, so an error can never leave it black
+  setTimeout(() => { try { fn(); } catch (e) { console.error(e); } finally { setTimeout(() => f.classList.remove('on'), 150); } }, 650);
 }
 function respawn() {
   placePlayer(mission ? SPAWN[mission.def.spawn] : SPAWN.home);
@@ -4093,7 +4204,11 @@ function frame(now) {
   } else {
     if (state.mode === 'play' || state.mode === 'dead' || state.mode === 'cut' || state.mode === 'switch' || state.mode === 'activity') {
       if (state.mode === 'play') { updateGun(dt); updatePlayer(dt); updateBrolly(dt); }
-      else if (state.mode === 'activity') { if (act && act.game) act.game.update(dt); actUI.update(dt); }
+      else if (state.mode === 'activity') {
+        // a game that throws is ended rather than left to freeze the screen and the HUD
+        if (act && act.game && !act.leaving) { try { act.game.update(dt); } catch (e) { console.error(e); toast('Something went wrong with the game', 2); leaveActivity(); } }
+        actUI.update(dt);
+      }
       else if (!window.__director) player.fig.animate(dt, 0, state.mode === 'dead' ? 'down' : state.mode === 'switch' ? 'idle' : 'walk');
       for (const s of scooters) if (s !== player.riding) updateScooter(s, dt, { x: 0, y: 0 });
       updateHeadlight();
@@ -4246,4 +4361,4 @@ $('play').disabled = false;
 $('play').textContent = save.mission > 0 ? (save.mission >= MISSIONS.length ? 'Free roam' : 'Continue') : 'Play';
 
 // debug hooks for testing
-window.__gt = { streaming: city.streaming, startActivity, leaveActivity, act: () => act, ACTS, LOCALS, pub, pubGroup, PUB_STREET, PUB_FLOOR, takePubDoor, inPub, COURT, COURT_Y, courtGroup, PP2V, CV, combo, landmarks, shopSigns, harbour, traffic, openMap, closeMap, setWaypoint, clearWaypoint, waypoint: () => waypoint, wpGps: () => wpGps, bm, gameTime: () => time, nightPassenger, tryPickup, quietHere, places, street, tram, dive, funiState, FUNI_DOOR, funiHere, takeFuni, startSkydive, JUMP, gun, shoot, toggleGun, brolly, cycleHand, npcs, turbo, clock, dayState, nightPeople, lampLights, audio, switchTo, swapTo, mates: () => housemates, active: () => active, OUT_SPOTS, offer: () => offer, acceptOffer, declineOffer, makeOffer, scene, renderer, camera, player, cam, world, state, startMission, save, weather, scooters, gulls, mission: () => mission, startGame, raiseAlarm, ending, L2V, L2W, W2L, H, house, city, route, BAKERY, CHECKPOINTS: () => CHECKPOINTS, inHouse, housemates, PLACES, hitPlayer, dropBolle, bolle: () => ({ drop: bolleDrop, carrying: !!player.carrying }) };
+window.__gt = { streaming: city.streaming, bridges, startActivity, leaveActivity, act: () => act, ACTS, LOCALS, pub, pubGroup, PUB_STREET, PUB_FLOOR, takePubDoor, inPub, COURT, COURT_Y, courtGroup, PP2V, CV, combo, landmarks, shopSigns, harbour, traffic, openMap, closeMap, setWaypoint, clearWaypoint, waypoint: () => waypoint, wpGps: () => wpGps, bm, gameTime: () => time, nightPassenger, tryPickup, quietHere, places, street, tram, dive, funiState, FUNI_DOOR, funiHere, takeFuni, startSkydive, JUMP, gun, shoot, toggleGun, brolly, cycleHand, npcs, turbo, clock, dayState, nightPeople, lampLights, audio, switchTo, swapTo, mates: () => housemates, active: () => active, OUT_SPOTS, offer: () => offer, acceptOffer, declineOffer, makeOffer, scene, renderer, camera, player, cam, world, state, startMission, save, weather, scooters, gulls, mission: () => mission, startGame, raiseAlarm, ending, L2V, L2W, W2L, H, house, city, route, BAKERY, CHECKPOINTS: () => CHECKPOINTS, inHouse, housemates, PLACES, hitPlayer, dropBolle, bolle: () => ({ drop: bolleDrop, carrying: !!player.carrying }) };

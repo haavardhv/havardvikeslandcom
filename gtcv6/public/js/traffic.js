@@ -45,7 +45,7 @@ function streetGraph(map) {
       const a = node(p[i], p[i + 1]), b = node(p[i + 2], p[i + 3]);
       if (a === b) continue;
       const L = Math.hypot(X[b] - X[a], Z[b] - Z[a]), wire = underWires((X[a] + X[b]) / 2, (Z[a] + Z[b]) / 2);
-      const base = { L, w: r.w, wire, k: r.k, sv: !!r.sv, ow: !!o };
+      const base = { L, w: r.w, wire, k: r.k, sv: !!r.sv, ow: !!o, br: !!r.br };
       adj[a].push({ ...base, to: b, car: cars && o !== -1, bus: buses && (o !== -1 || !!r.ob) });
       adj[b].push({ ...base, to: a, car: cars && o !== 1, bus: buses && (o !== 1 || !!r.ob) });
     }
@@ -127,8 +127,10 @@ function makeRoute(pts) {
 }
 
 // ---------------------------------------------------------------------------- the traffic
-export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
-  const ground = (x, z) => terrain.height(x, z);
+export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36, ground: gnd }) {
+  // the street under a car or bus: on a bridge (bridges.js), the deck it was driving on, not the
+  // water or the street below; `hint` is the height it was at
+  const ground = gnd ? (x, z, hint = -Infinity) => gnd(x, z, hint) : (x, z) => terrain.height(x, z);
   const std = (o) => new THREE.MeshStandardMaterial({ roughness: 0.6, ...o });
   const G = streetGraph(map), main = biggestPart(G);
   const [AX0, AZ0, AX1, AZ1] = map.area || [-1e9, -1e9, 1e9, 1e9];
@@ -360,8 +362,9 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
       r.at(b.d + sec.off, t);
       const fx = t.dx, fz = t.dz, lane = laneFor(t.w, W / 2, t.ow);
       const x = t.x - fz * lane, z = t.z + fx * lane;   // right of (fx, fz) is (-fz, fx)
-      const y0 = ground(x + fx * sec.len / 2, z + fz * sec.len / 2), y1 = ground(x - fx * sec.len / 2, z - fz * sec.len / 2);
-      sec.x = x; sec.z = z; sec.h = Math.atan2(fx, fz);
+      const hint = sec.y ?? -Infinity;
+      const y0 = ground(x + fx * sec.len / 2, z + fz * sec.len / 2, hint), y1 = ground(x - fx * sec.len / 2, z - fz * sec.len / 2, hint);
+      sec.x = x; sec.z = z; sec.h = Math.atan2(fx, fz); sec.y = (y0 + y1) / 2;
       sec.g.position.set(x, (y0 + y1) / 2 + 0.02, z);
       sec.g.rotation.set(Math.atan2(y1 - y0, sec.len), sec.h, 0);
     }
@@ -369,7 +372,7 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
       // the bellows between the sections, 5.8 m behind the front section's centre
       const a = b.secs[0], c = b.secs[1], jx = a.x - Math.sin(a.h) * 5.8, jz = a.z - Math.cos(a.h) * 5.8;
       let dh = c.h - a.h; dh = Math.atan2(Math.sin(dh), Math.cos(dh));
-      b.secs.joint.position.set(jx, ground(jx, jz) + 1.75, jz); b.secs.joint.rotation.y = a.h + dh / 2;
+      b.secs.joint.position.set(jx, (a.y + c.y) / 2 + 1.75, jz); b.secs.joint.rotation.y = a.h + dh / 2;
     }
     b.x = b.secs[0].x; b.z = b.secs[0].z; b.h = b.secs[0].h;
   };
@@ -420,7 +423,7 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
       const es = G.adj[a].filter(e => e.car && !e.sv); if (!es.length) continue;
       const e = es[Math.floor(Rc() * es.length)];
       if (cars.some(o => o.on && Math.hypot(o.x - G.X[a], o.z - G.Z[a]) < 12)) continue;     // not on top of another car
-      Object.assign(c, { a, e, t: 0, v: 5, next: pickNext(a, e.to), stuck: 0, ghost: 0, on: true });
+      Object.assign(c, { a, e, t: 0, v: 5, next: pickNext(a, e.to), stuck: 0, ghost: 0, on: true, y: undefined });
       const dx = (G.X[e.to] - G.X[a]) / e.L, dz = (G.Z[e.to] - G.Z[a]) / e.L, lane = laneFor(e.w, c.W / 2, e.ow);
       c.h = Math.atan2(dx, dz); c.ox = -dz * lane; c.oz = dx * lane; c.x = G.X[a] + c.ox; c.z = G.Z[a] + c.oz;
       carMesh.setColorAt(c.i, colr.set(COLS[Math.floor(Rc() * COLS.length)]));
@@ -437,7 +440,9 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
     c.ox += (-dz * lane - c.ox) * k; c.oz += (dx * lane - c.oz) * k;
     let dh = Math.atan2(dx, dz) - c.h; dh = Math.atan2(Math.sin(dh), Math.cos(dh)); c.h += dh * Math.min(1, dt * 7);
     c.x = ax + dx * c.t + c.ox; c.z = az + dz * c.t + c.oz;
-    const fx = Math.sin(c.h), fz = Math.cos(c.h), yf = ground(c.x + fx * 1.6, c.z + fz * 1.6), yb = ground(c.x - fx * 1.6, c.z - fz * 1.6);
+    const hint = c.y ?? (e.br ? Infinity : -Infinity);
+    const fx = Math.sin(c.h), fz = Math.cos(c.h), yf = ground(c.x + fx * 1.6, c.z + fz * 1.6, hint), yb = ground(c.x - fx * 1.6, c.z - fz * 1.6, hint);
+    c.y = (yf + yb) / 2;
     e4.set(Math.atan2(yf - yb, 3.2), c.h + Math.PI, 0);              // the bonnet is at the model's -z
     m4.compose(p4.set(c.x, (yf + yb) / 2, c.z), q4.setFromEuler(e4), s4);
     setM(c.i, m4);
@@ -465,7 +470,7 @@ export function buildTraffic(scene, map, { terrain, polys, cars: NC = 36 }) {
   // the bus sections and cars, as things that are in the way and that you can be hit by
   const bodies = () => {
     const out = [];
-    for (const b of buses) for (const sec of b.secs) out.push({ x: sec.x, z: sec.z, h: sec.h, len: sec.len, W, v: b.v, on: true, bus: b });
+    for (const b of buses) for (const sec of b.secs) out.push({ x: sec.x, z: sec.z, y: sec.y, h: sec.h, len: sec.len, W, v: b.v, on: true, bus: b });
     for (const c of cars) if (c.on) out.push(c);
     return out;
   };

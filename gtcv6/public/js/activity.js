@@ -24,7 +24,7 @@ export class ActUI {
     const el = document.createElement('div');
     el.id = 'act'; el.hidden = true;
     el.innerHTML = `
-      <div class="act-top"><b class="act-title"></b><div class="act-score"></div></div>
+      <div class="act-top"><b class="act-title"></b><div class="act-record"></div><div class="act-score"></div></div>
       <div class="act-msg" hidden></div>
       <div class="act-layer"></div>
       <div class="act-bottom"><div class="act-meter" hidden><i></i></div><p class="act-hint"></p></div>
@@ -33,6 +33,7 @@ export class ActUI {
     this.el = el;
     this.title = el.querySelector('.act-title');
     this.score = el.querySelector('.act-score');
+    this.recordEl = el.querySelector('.act-record');
     this.msgEl = el.querySelector('.act-msg');
     this.layer = el.querySelector('.act-layer');
     this.hintEl = el.querySelector('.act-hint');
@@ -40,13 +41,15 @@ export class ActUI {
     this.leave = el.querySelector('.act-leave');
     this.msgT = 0;
   }
-  open(title) { this.clearResult(); this.el.hidden = false; this.title.textContent = title; this.layer.innerHTML = ''; this.hint(''); this.meter(null); this.msgEl.hidden = true; this.score.innerHTML = ''; this.el.className = ''; }
+  open(title) { this.clearResult(); this.el.hidden = false; this.title.textContent = title; this.layer.innerHTML = ''; this.hint(''); this.meter(null); this.msgEl.hidden = true; this.score.innerHTML = ''; this.el.className = ''; this.recordEl.innerHTML = this._record || ''; }
   close() { this.clearResult(); this.el.hidden = true; this.layer.innerHTML = ''; }
   // sides: [{ name, score, col, sub }], turn: index of the side to play
   setScore(sides, turn = -1) {
     const html = sides.map((s, i) => `<div class="act-side${i === turn ? ' on' : ''}" style="--c:${s.col || '#f2c12e'}"><span>${s.name}</span><b>${s.score}</b>${s.sub ? `<em>${s.sub}</em>` : ''}</div>`).join('');
     if (this.score.innerHTML !== html) this.score.innerHTML = html;
   }
+  // your record at this game, kept between visits: wins, losses and what it has paid
+  record(html) { this._record = html || ''; this.recordEl.innerHTML = this._record; }
   msg(text, sec = 1.8) { this.msgEl.innerHTML = text; this.msgEl.hidden = false; this.msgT = sec; this.msgEl.style.animation = 'none'; void this.msgEl.offsetWidth; this.msgEl.style.animation = ''; }
   hint(html) { if (this.hintEl.innerHTML !== html) this.hintEl.innerHTML = html; }
   meter(p) {
@@ -54,18 +57,19 @@ export class ActUI {
     if (p !== null) this.meterEl.firstElementChild.style.width = (clamp(p, 0, 1) * 100).toFixed(1) + '%';
   }
   update(dt) { if (this.msgT > 0) { this.msgT -= dt; if (this.msgT <= 0) this.msgEl.hidden = true; } }
-  // the end of a game: who won, the money, and play again or leave
-  result({ title, text, kr = 0, win }, onAgain, onLeave) {
+  // the end of a game: who won, the money, your record, and play again or leave
+  result({ title, text, kr = 0, win, record }, onAgain, onLeave) {
     this.clearResult();
     const r = document.createElement('div');
     r.className = 'act-result' + (win ? ' win' : ' lose');
-    r.innerHTML = `<b>${title}</b><p>${text || ''}</p>${kr ? `<em>+${kr} kr</em>` : ''}<div><button type="button" data-a="again">Play again</button><button type="button" data-a="leave" class="ghost">Leave</button></div>`;
+    r.innerHTML = `<b>${title}</b><p>${text || ''}</p>${kr ? `<em>+${kr} kr</em>` : ''}${record ? `<small>${record}</small>` : ''}<div><button type="button" data-a="again">Play again <kbd>Enter</kbd></button><button type="button" data-a="leave" class="ghost">Leave <kbd>Esc</kbd></button></div>`;
     r.querySelector('[data-a="again"]').addEventListener('click', onAgain);
     r.querySelector('[data-a="leave"]').addEventListener('click', onLeave);
     this.el.appendChild(r);
     this.resultEl = r;
+    this.onAgain = onAgain;
   }
-  clearResult() { if (this.resultEl) { this.resultEl.remove(); this.resultEl = null; } }
+  clearResult() { if (this.resultEl) { this.resultEl.remove(); this.resultEl = null; this.onAgain = null; } }
 }
 
 // ---------------------------------------------------------------- pointer on a table
