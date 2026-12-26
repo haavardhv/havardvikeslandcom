@@ -3,20 +3,59 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <title>havardvikesland.com · something great is coming</title>
-  <meta name="description" content="Something great is coming to havardvikesland.com.">
+  <title>Håvard Hennøy Vikesland · Something great is coming</title>
+  <meta name="description" content="The website of Håvard Hennøy Vikesland. Something great is coming.">
+  <meta name="author" content="Håvard Hennøy Vikesland">
+  <link rel="canonical" href="https://havardvikesland.com/">
   <meta name="theme-color" content="#05070d">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
 
   <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Håvard Hennøy Vikesland">
   <meta property="og:url" content="https://havardvikesland.com/">
-  <meta property="og:title" content="Something great is coming">
-  <meta property="og:description" content="havardvikesland.com is in preparation.">
+  <meta property="og:title" content="Håvard Hennøy Vikesland">
+  <meta property="og:description" content="Something great is coming.">
   <meta property="og:image" content="https://havardvikesland.com/og-image.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta property="og:image:alt" content="A traveller at the foot of a floating staircase that winds up around a colossal elephant to the rocket on its back, against a total solar eclipse">
   <meta name="twitter:card" content="summary_large_image">
+
+  <!-- who this site belongs to, for search engines -->
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Person",
+        "@id": "https://havardvikesland.com/#person",
+        "name": "Håvard Hennøy Vikesland",
+        "givenName": "Håvard",
+        "additionalName": "Hennøy",
+        "familyName": "Vikesland",
+        "alternateName": ["Håvard Vikesland", "Havard Vikesland", "Havard Hennoy Vikesland"],
+        "url": "https://havardvikesland.com/"
+      },
+      {
+        "@type": "WebSite",
+        "@id": "https://havardvikesland.com/#website",
+        "url": "https://havardvikesland.com/",
+        "name": "Håvard Hennøy Vikesland",
+        "alternateName": "havardvikesland.com",
+        "inLanguage": "en",
+        "publisher": { "@id": "https://havardvikesland.com/#person" }
+      },
+      {
+        "@type": "ProfilePage",
+        "@id": "https://havardvikesland.com/#page",
+        "url": "https://havardvikesland.com/",
+        "name": "Håvard Hennøy Vikesland",
+        "isPartOf": { "@id": "https://havardvikesland.com/#website" },
+        "mainEntity": { "@id": "https://havardvikesland.com/#person" }
+      }
+    ]
+  }
+  </script>
 
   <link rel="preload" href="/fonts/instrument-serif-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="preload" href="/fonts/geist-latin.woff2" as="font" type="font/woff2" crossorigin>
@@ -29,13 +68,21 @@
   <canvas id="scene" aria-hidden="true"></canvas>
 
   <header class="bar">
-    <span>havardvikesland.com</span>
+    <span>Håvard Hennøy Vikesland</span>
+    <!-- a link without an address stays hidden; keep sameAs in the JSON-LD above in step -->
+    <nav aria-label="Profiles">
+      <a rel="me noopener" target="_blank" aria-label="LinkedIn">
+        <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1" y="1" width="16" height="16" rx="3.6"/><path d="M5.6 8v4.7M8.8 12.7V8M8.8 10.2c0-1.3.8-2.2 1.9-2.2s1.8.8 1.8 2.2v2.5"/><circle class="dot" cx="5.6" cy="5.5" r=".95"/></svg>
+      </a>
+      <a rel="me noopener" target="_blank" aria-label="Instagram">
+        <svg viewBox="0 0 18 18" aria-hidden="true"><rect x="1" y="1" width="16" height="16" rx="4.8"/><circle cx="9" cy="9" r="3.7"/><circle class="dot" cx="13.3" cy="4.7" r=".95"/></svg>
+      </a>
+    </nav>
+    <button id="sound" type="button" aria-pressed="false">Sound <span>off</span></button>
   </header>
 
   <main class="hero">
     <h1><span>Something great</span> <span>is coming.</span></h1>
   </main>
-
-  <button id="sound" type="button" aria-pressed="false">Sound <span>off</span></button>
 </body>
 </html>

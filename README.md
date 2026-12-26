@@ -12,6 +12,7 @@ Plain static files, no build step and no libraries:
 | `public/sound.js` | Synthesized sound |
 | `public/fonts/` | Instrument Serif (headline) and Geist (small text), both SIL Open Font License, self-hosted |
 | `public/still.jpg` | The scene as a photograph, shown where WebGL2 is missing |
+| `public/robots.txt`, `public/sitemap.xml` | For search engines; the name itself is in the title, header and JSON-LD of `index.html` |
 | `public/favicon.svg`, `public/og-image.jpg` | Tab icon and social share preview |
 
 How a frame is made:

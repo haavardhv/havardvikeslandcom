@@ -67,10 +67,29 @@ body {
   left: var(--edge);
   right: var(--edge);
   display: flex;
-  justify-content: space-between;
+  align-items: flex-start;
   color: var(--quiet);
+  white-space: nowrap;
   pointer-events: none;
 }
+
+.bar nav {
+  display: flex;
+  margin: -16px 4px 0 auto;
+}
+.no-webgl .bar nav { margin-right: -10px; }
+.bar a {
+  padding: 12.5px 10px;      /* centres the icon on the capitals beside it */
+  color: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+  transition: color 0.25s ease;
+}
+.bar a:not([href]) { display: none; }
+.bar a:hover { color: var(--lit); }
+.bar a:focus-visible { outline: 1px solid var(--bone); outline-offset: -4px; border-radius: 6px; }
+.bar svg { display: block; width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.3; stroke-linecap: round; stroke-linejoin: round; }
+.bar .dot { fill: currentColor; stroke: none; }
 
 .hero {
   position: fixed;
@@ -131,16 +150,14 @@ h1 span:first-child { margin-left: -0.1em; }
 }
 
 #sound {
-  position: fixed;
-  z-index: 2;
-  right: calc(var(--edge) - 12px);
-  top: calc(var(--top) - 16px);
+  margin: -16px -12px 0 0;
   padding: 16px 12px;
   border: 0;
   background: none;
   font: inherit;
   color: var(--quiet);
   cursor: pointer;
+  pointer-events: auto;
   transition: color 0.25s ease;
 }
 #sound span { display: inline-block; min-width: 1.26em; color: var(--bone); }
@@ -149,19 +166,25 @@ h1 span:first-child { margin-left: -0.1em; }
 
 /* trim the leading, so the margins are measured from the letters themselves */
 @supports (text-box: trim-both cap alphabetic) {
-  .bar span, h1 span, #sound { text-box: trim-both cap alphabetic; }
+  .bar > span, h1 span, #sound { text-box: trim-both cap alphabetic; }
 }
 
 /* entrance: the type never waits for the scene */
-.bar, .hero, #sound { animation: enter 1.4s cubic-bezier(0.2, 0, 0.1, 1) 0.15s both; }
+.bar, .hero { animation: enter 1.4s cubic-bezier(0.2, 0, 0.1, 1) 0.15s both; }
 @keyframes enter { from { opacity: 0; } to { opacity: 1; } }
 
 /* no WebGL2: the same scene, as a photograph */
 .no-webgl body { background: var(--ink) url("/still.jpg") 50% 50% / cover no-repeat; }
 .no-webgl #scene, .no-webgl #sound { display: none; }
 
+@media (max-width: 359px) {
+  .bar { font-size: 13px; }
+  .bar nav { margin-right: 0; }
+  .bar a { padding-inline: 6px; }
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .bar, .hero, #sound { animation: none; }
+  .bar, .hero { animation: none; }
 }
 
 @media (forced-colors: active) {
