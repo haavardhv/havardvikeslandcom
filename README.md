@@ -1,19 +1,39 @@
 # havardvikesland.com
 
-A "something great is coming" page: one raymarched scene (an eclipse alone in the sky, a long-legged elephant pacing a wet salt flat, a procession of floating slabs, a rocket waiting on the far horizon) lit by a light that follows the cursor. There are no instructions on the page: what reacts, and how, is left to be discovered.
+A "something great is coming" page: one scene (a total eclipse over snowed-in peaks, a long-legged elephant pacing a flooded salt flat, a procession of floating marble slabs, a rocket waiting on the far shore) lit by a light that follows the cursor. There are no instructions on the page: what reacts, and how, is left to be discovered.
 
 Plain static files, no build step and no libraries:
 
 | File | What it is |
 | --- | --- |
-| `public/index.html` | Markup and meta tags |
-| `public/styles.css` | Type, layout, film grain |
-| `public/main.js` | WebGL2 setup, the fragment shader (signed distance fields, soft shadows, height fog, analytic glows), interaction and synthesized sound |
-| `public/favicon.svg`, `public/og-image.png` | Tab icon and social share preview |
+| `public/index.html`, `public/styles.css` | Markup, meta tags, type and layout |
+| `public/main.js` | WebGL2 engine, layout, interaction, simulation |
+| `public/shaders.js` | All GLSL: the baked set, the moving scene, water, post |
+| `public/sound.js` | Synthesized sound |
+| `public/fonts/` | Geist (SIL Open Font License), self-hosted |
+| `public/still.jpg` | The scene as a photograph, shown where WebGL2 is missing |
+| `public/favicon.svg`, `public/og-image.jpg` | Tab icon and social share preview |
+
+How a frame is made:
+
+1. **The set** (sky, corona, stars, ray-marched eroded terrain) never moves, because the camera doesn't. It is rendered once at display resolution, a few rows per frame, and supersampled 24 times over the first seconds.
+2. **The scene** (elephant, slabs, rocket, water, lights) is traced every frame, each object only inside its own bounds. Reflections in the water look up the baked set. The render resolution adapts to the GPU.
+3. **Temporal accumulation** resolves the jittered scene at display resolution. The set shows through behind it texel for pixel, so it is never scaled or blurred.
+4. **Bloom, tone curve, grain.**
 
 The water is a wave simulation on the GPU (a height grid stepped with the wave equation, ping-ponging two float textures). Dragging draws a stick through it; taps, footsteps and falling slabs drop into it. The floating slabs are small rigid bodies simulated in JavaScript: the light gathers them into a swirling clump, they push each other apart, tumble, and drift home.
 
-Debug URL options: `?scale=1` pins the render resolution (it otherwise adapts to the GPU); `?substeps=N` runs the simulation N times per frame, for testing on slow machines; `?post=0` disables temporal upsampling to show raw frames.
+Debug URL options:
+
+| Option | Effect |
+| --- | --- |
+| `?scale=1` | Pins the render scale of the moving parts |
+| `?still=9` | Simulates to 9 s, freezes, and accumulates a clean still |
+| `?light=0.43,0.6` | Puts the light at that fraction of the window |
+| `?bake=8` | Samples per pixel for the set |
+| `?fixed`, `?substeps=N` | 1/60 s per simulation step whatever the frame rate; N steps per frame (for slow machines) |
+
+To renew `still.jpg` and `og-image.jpg`, capture `?scale=1&still=9&light=0.43,0.6` at 1680×1050 (type hidden) and 1200×630. `<html data-frames>` counts accumulated frames; a dozen is enough.
 
 ## The game (separate site)
 
