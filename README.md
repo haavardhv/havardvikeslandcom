@@ -1,6 +1,6 @@
 # havardvikesland.com
 
-A "something great is coming" page: one scene (a total eclipse over snowed-in peaks, a long-legged elephant pacing a flooded salt flat, a procession of floating marble slabs, a rocket waiting on the far shore) lit by a light that follows the cursor. There are no instructions on the page: what reacts, and how, is left to be discovered.
+A "something great is coming" page: one scene (a traveller with a suitcase at the foot of a floating staircase, which winds up around a colossal long-legged elephant to the open hatch of the rocket on its back, framed by a total eclipse over a flooded salt flat). A small light shows the way up the stairs until the cursor takes it over. There are no instructions on the page: what reacts, and how, is left to be discovered.
 
 Plain static files, no build step and no libraries:
 
@@ -16,12 +16,14 @@ Plain static files, no build step and no libraries:
 
 How a frame is made:
 
-1. **The set** (sky, corona, stars, ray-marched eroded terrain) never moves, because the camera doesn't. It is rendered once at display resolution, a few rows per frame, and supersampled 24 times over the first seconds.
-2. **The scene** (elephant, slabs, rocket, water, lights) is traced every frame, each object only inside its own bounds. Reflections in the water look up the baked set. The render resolution adapts to the GPU.
-3. **Temporal accumulation** resolves the jittered scene at display resolution. The set shows through behind it texel for pixel, so it is never scaled or blurred.
-4. **Bloom, tone curve, grain.**
+1. **The set** (sky, corona, stars, ray-marched eroded terrain) is infinitely far away, and the camera only slides, never turns, so it stays put. It is rendered once at display resolution, a few rows per frame, and supersampled 24 times over the first seconds.
+2. **The scene** (elephant, stairs, rocket, traveller, water, mist, lights) is traced every frame, each object only inside its own bounds. Reflections in the water look up the baked set. The render resolution adapts to the GPU.
+3. **Temporal accumulation** resolves the jittered scene at display resolution, following each surface with motion vectors while the camera slides. The set shows through behind it texel for pixel, so it is never scaled or blurred.
+4. **Light shafts, bloom, halation, a film-like tone curve (AgX), grain.**
 
-The water is a wave simulation on the GPU (a height grid stepped with the wave equation, ping-ponging two float textures). Dragging draws a stick through it; taps, footsteps and falling slabs drop into it. The floating slabs are small rigid bodies simulated in JavaScript: the light gathers them into a swirling clump, they push each other apart, tumble, and drift home.
+The water is a wave simulation on the GPU (a height grid stepped with the wave equation, ping-ponging two float textures). Dragging draws a stick through it; taps, footsteps and falling treads drop into it. The treads of the staircase are small rigid bodies on springs, simulated in JavaScript: they give under the light, a launch or a tap scatters them, and they find their places again.
+
+The composition is set by a few constants at the top of the scene state in `main.js` (`EYE`, `HORIZON`, `DISC`). `DECK`, `HATCH` and `SUN_R` have counterparts in `shaders.js` and must match them.
 
 Debug URL options:
 
@@ -33,7 +35,7 @@ Debug URL options:
 | `?bake=8` | Samples per pixel for the set |
 | `?fixed`, `?substeps=N` | 1/60 s per simulation step whatever the frame rate; N steps per frame (for slow machines) |
 
-To renew `still.jpg` and `og-image.jpg`, capture `?scale=1&still=9&light=0.43,0.6` at 1680×1050 (type hidden) and 1200×630. `<html data-frames>` counts accumulated frames; a dozen is enough.
+To renew `still.jpg` and `og-image.jpg`, capture `?scale=1&still=13` at 1680×1050 (type hidden) and 1200×630. `<html data-frames>` counts accumulated frames; a dozen is enough.
 
 ## The game (separate site)
 

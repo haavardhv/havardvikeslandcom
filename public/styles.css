@@ -118,7 +118,7 @@ h1 {
 @keyframes enter { from { opacity: 0; } to { opacity: 1; } }
 
 /* no WebGL2: the same scene, as a photograph */
-.no-webgl body { background: var(--ink) url("/still.jpg") 58% 50% / cover no-repeat; }
+.no-webgl body { background: var(--ink) url("/still.jpg") 50% 50% / cover no-repeat; }
 .no-webgl #scene, .no-webgl #sound { display: none; }
 
 @media (max-width: 640px) {

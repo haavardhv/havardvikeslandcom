@@ -1,7 +1,7 @@
 /*
  * havardvikesland.com: one scene, drawn with WebGL2 and no libraries.
  *
- * The camera never moves, so the set (sky, eclipse, terrain) is rendered once at
+ * The camera slides but never turns, so the set (sky, eclipse, terrain) is rendered once at
  * display resolution and supersampled over the first seconds. Every frame after
  * that spends its whole budget on what does move. See shaders.js.
  */
@@ -85,6 +85,7 @@ const P = {
   sim: program(GLSL.SIM_FRAG),
   taa: program(GLSL.TAA_FRAG),
   bloomIn: program(GLSL.BLOOM_IN_FRAG),
+  shaft: program(GLSL.SHAFT_FRAG),
   bloom: program(GLSL.BLOOM_FRAG),
   out: program(GLSL.OUT_FRAG),
 };
@@ -106,11 +107,12 @@ function finishPrograms() {
  * ------------------------------------------------------------------ */
 
 // Fixed texture units, so nothing needs rebinding between passes.
-const UNIT = { uWater: 0, uSkyA: 1, uSkyB: 2, uImg: 3, uCur: 3, uHist: 4, uBloom: 5, uPrev: 0 };
+const UNIT = { uWater: 0, uSkyA: 1, uSkyB: 2, uImg: 3, uCur: 3, uHist: 4, uBloom: 5, uMotion: 6, uShaft: 7, uPrev: 0 };
+const SCRATCH = 8;
 
 function texture(w, h, internal, format, filter) {
   const tex = gl.createTexture();
-  gl.activeTexture(gl.TEXTURE7);
+  gl.activeTexture(gl.TEXTURE0 + SCRATCH);
   gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texImage2D(gl.TEXTURE_2D, 0, internal, w, h, 0, format, gl.HALF_FLOAT, null);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
@@ -157,7 +159,7 @@ function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % 
  * ------------------------------------------------------------------ */
 
 const SIM = 640;
-const WATER = { minX: -24, minZ: -34, size: 48 };   // world rect the grid covers
+const WATER = { minX: -24, minZ: -16, size: 48 };   // world rect the grid covers
 let water = null;
 const drops = [];
 
@@ -235,47 +237,77 @@ syncSound();
  *  Scene state
  * ------------------------------------------------------------------ */
 
+// The elephant stands at the origin, facing left, with the rocket on its back.
+const DECK = 6.57;                  // height of the platform, as in shaders.js
+const HATCH = [0.6, 2.62, 0.8];     // direction the hatch faces (x, z) and its height above the deck
+const EYE = [0, 0.8, 30];           // where the camera comes to rest
+const HORIZON = -0.25;              // of the frame, -1 bottom .. 1 top
+const DISC = 0.535;                  // where the eclipse stands, so that it frames the rocket
+
 const state = {
-  cam: [0, 1.7, 6],
-  target: [0, 2.7, -10],
-  camBase: [0, 1.7, 6],
-  focal: 1.9,
-  orb: [0, 1.8, -8],
+  cam: EYE.slice(),
+  prevCam: EYE.slice(),
+  target: [0, 0, 0],
+  fwd: [0, 0, -1],
+  pan: [0, 0],
+  focal: 2.8,
+  orb: [4.2, 0.9, 3.6],
   orbI: 0,
   orbCol: [1, 0.8, 0.6],
-  ele: { x: -1.6, turn: 0, turnFrom: 0, turnTo: 0, turnT: -1, lane: [-4.8, 0.4], phase: 0, yaw: 0, pitch: 0, trunk: 0, trunkT: 99, z: -12, startle: 0, snap: 0 },
-  rocket: { x: -17, z: -34, lift: 0, fire: 0, mode: 'idle', t: 0, cough: 0, shake: 0, trail: { age: 0, top: 0, str: 0 } },
+  ele: { breath: 0, yaw: 0, pitch: 0, trunk: 0, trunkT: 99, startle: 0, snap: 0, next: 5, step: null, feet: [-0.16, 0.20, -0.14, 0.10].map((x) => ({ x, lift: 0 })) },
+  rocket: { x: 0, z: 0, lift: 0, fire: 0, mode: 'idle', t: 0, shake: 0, trail: { age: 0, top: 0, str: 0 } },
+  man: [0, 0, 0],
   flare: 0,
-  diamond: { dir: [0.7, 0.7], t: -1, w: 0 },
-  meteor: { a: [0, 1, 0], b: [0, 1, 0], p: -1, next: 5 },
+  expo: 1,
+  diamond: { dir: [0.64, 0.77], t: 0, w: 1, rate: 0.75 },   // the page opens on the last sliver of sun
+  meteor: { a: [0, 1, 0], b: [0, 1, 0], p: -1, next: 9 },
   sun: [0, 0, -1],
 };
 
-// Floating slabs: upright monoliths hovering low over the water in a loose
-// procession, receding in size with distance. Homes are set per layout.
-const NSTONE = 7;
-const SLABS = {
-  // x, y, z, size
-  wide: [[-7.4, 1.7, -10.5, 0.3], [2.5, 1.15, -8.2, 0.34], [3.7, 1.9, -9.8, 0.5], [5.1, 1.3, -11.6, 0.34], [6.7, 2.3, -13.4, 0.6], [8.4, 1.55, -15.4, 0.42], [10.4, 2.2, -17.8, 0.52]],
-  tall: [[-3.2, 2.4, -14.0, 0.32], [1.0, 0.9, -5.6, 0.26], [2.2, 1.5, -8.4, 0.4], [3.1, 1.1, -10.6, 0.3], [4.0, 1.9, -13.2, 0.5], [5.0, 1.35, -16.0, 0.36], [6.2, 1.9, -19.4, 0.46]],
-};
-const stones = SLABS.wide.map(([x, y, z, s], i) => {
-  const b = [s * 0.58, s, s * 0.11];
-  const tilt = (i % 2 ? 1 : -1) * 0.05;
-  return {
-    b, r: Math.hypot(...b), home: [x, y, z], p: [x, y, z], v: [0, 0, 0],
-    q: [0, Math.sin(0.25 * i - 0.6) * Math.cos(tilt), Math.sin(tilt), Math.cos(0.25 * i - 0.6)],
-    w: [0, 0.03 * (i % 2 ? 1 : -1), 0], seed: i * 1.7,
-  };
+// The staircase: one turn around the elephant, from the water to the hatch.
+// s runs 0 .. 1 along the curve.
+const NSTEP = 48;
+const TREAD_R = 0.505;
+function stairCurve(s) {
+  const a0 = 0.72;
+  const a1 = Math.atan2(HATCH[2], HATCH[0]) + 2 * Math.PI;
+  const a = a0 + (a1 - a0) * s;
+  const k = clamp((s - 0.60) / 0.40, 0, 1);
+  const rad = 4.25 + (0.86 - 4.25) * k * k * (3 - 2 * k);
+  return [Math.cos(a) * rad, 0.15 + (DECK + HATCH[1] - 0.32 - 0.15) * Math.pow(s, 1.08), Math.sin(a) * rad];
+}
+const stairLen = (() => {   // cumulative length, to space the treads evenly
+  const out = [0];
+  for (let i = 1; i <= 1000; i++) out.push(out[i - 1] + Math.hypot(...sub(stairCurve(i / 1000), stairCurve((i - 1) / 1000))));
+  return out;
+})();
+function stairAt(f) {
+  const want = clamp(f, 0, 1) * stairLen[1000];
+  let i = 0;
+  while (i < 999 && stairLen[i + 1] < want) i++;
+  return stairCurve((i + (want - stairLen[i]) / (stairLen[i + 1] - stairLen[i])) / 1000);
+}
+const steps = Array.from({ length: NSTEP }, (_, i) => {
+  const f = i / (NSTEP - 1);
+  const home = stairAt(f);
+  const d = sub(stairAt(Math.min(1, f + 0.01)), stairAt(Math.max(0, f - 0.01)));
+  const yaw = Math.atan2(d[0], d[2]) / 2;
+  const q = [0.012 * Math.sin(i * 2.3), Math.sin(yaw), 0.012 * Math.sin(i * 3.1), Math.cos(yaw)];
+  return { home, p: home.slice(), v: [0, 0, 0], hq: q, q: q.slice(), w: [0, 0, 0], i };
 });
-stones.forEach((st) => { const l = Math.hypot(...st.q); st.q = st.q.map((c) => c / l); });
-const stoneBuf = { c: new Float32Array(NSTONE * 4), b: new Float32Array(NSTONE * 3), r: new Float32Array(NSTONE * 9) };
+const stepBuf = { c: new Float32Array(NSTEP * 4), q: new Float32Array(NSTEP * 4) };
+{
+  // the traveller waits a pace before the first step
+  const a = stairAt(0), b = stairAt(0.02);
+  const d = norm([a[0] - b[0], 0, a[2] - b[2]]);
+  state.man = [a[0] + d[0] * 0.85, 0, a[2] + d[2] * 0.85];
+}
 
 /* ------------------------------------------------------------------ *
  *  Layout and the baked set
  * ------------------------------------------------------------------ */
 
-const SUN_R = 0.07;        // as in shaders.js
+const SUN_R = 0.103;       // as in shaders.js
 const maxOut = coarse ? 3.1e6 : 6.4e6;     // most display pixels ever filled
 const firstBudget = coarse ? 0.9e6 : 2.2e6; // scene pixels to start from, before adapting
 const BAKE_SAMPLES = num('bake') || (coarse ? 12 : 24);
@@ -295,20 +327,19 @@ function layout() {
   state.oh = Math.max(2, Math.round(h * dpr * cap));
   if (!renderScale) renderScale = pinnedScale || clamp(Math.sqrt(firstBudget / (state.ow * state.oh)), minScale, 1);
 
-  const tall = aspect < 1;
-  state.focal = tall ? 1.3 : 1.9;
-  state.camBase = tall ? [0, 1.9, 7.5] : [0, 1.7, 6];
-  state.cam = state.camBase.slice();
-  state.target = tall ? [0, 3.1, -10] : [0, 2.7, -10];
-  // the eclipse alone in clean sky on the upper-right third (centred, higher, on phones)
-  state.sun = norm(tall ? [0.0, 0.37, -1] : [0.25, 0.215, -1]);
-  // the rocket waits far left, balancing the eclipse
-  [state.rocket.x, state.rocket.z] = tall ? [-8.4, -27] : [-13.4, -25];
-  // the elephant paces a lane left of the eclipse, above the headline
-  state.ele.lane = tall ? [-0.1, 1.6] : [-3.1, -0.7];
-  state.ele.z = tall ? -13 : -8.4;
-  (tall ? SLABS.tall : SLABS.wide).forEach(([x, y, z], i) => { stones[i].home = [x, y, z]; });
+  // one composition for every screen; a narrow one steps back until the stairs fit
+  state.focal = 2.8 * Math.min(1, aspect / 0.485);
+  state.fwd = norm([0, -HORIZON / 2.8, -1]);
+  placeCamera([0, 0, 0]);
+  const { ww, vv } = basis(state.cam, state.target);
+  state.sun = norm(ww.map((c, i) => c * 2.8 + vv[i] * DISC));
   startBake();
+}
+
+// The camera only ever translates: the set is infinitely far away and stays put.
+function placeCamera(off) {
+  state.cam = EYE.map((c, i) => c + off[i]);
+  state.target = state.cam.map((c, i) => c + state.fwd[i]);
 }
 
 function view(u) {
@@ -379,10 +410,10 @@ function reveal() {
   sky.band = Math.ceil(sky.band / 3);
   canvas.width = state.ow;
   canvas.height = state.oh;
-  if (post) for (const t of [post.scene, ...post.hist, ...post.bloom]) free(t);
-  post = { scene: null, hist: [target(state.ow, state.oh, { filter: gl.NEAREST }), target(state.ow, state.oh, { filter: gl.NEAREST })], bloom: [], cur: 0, reset: true };
+  if (post) for (const t of [post.scene, ...post.hist, ...post.bloom, ...post.shaft]) free(t);
+  post = { scene: null, hist: [target(state.ow, state.oh, { filter: gl.NEAREST }), target(state.ow, state.oh, { filter: gl.NEAREST })], bloom: [], shaft: [0, 1].map(() => target(state.ow >> 3, state.oh >> 3)), cur: 0, reset: true };
   // history is read exactly in the resolve, and filtered only by the bloom
-  for (const t of post.hist) { bind(7, t.tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); }
+  for (const t of post.hist) { bind(SCRATCH, t.tex); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); }
   let bw = state.ow >> 2;
   let bh = state.oh >> 2;
   for (let i = 0; i < 6 && Math.min(bw, bh) > 4; i++) { post.bloom.push(target(bw, bh)); bw >>= 1; bh >>= 1; }
@@ -394,7 +425,7 @@ function sizeScene() {
   state.rw = Math.max(2, Math.round(state.ow * renderScale));
   state.rh = Math.max(2, Math.round(state.oh * renderScale));
   free(post.scene);
-  post.scene = target(state.rw, state.rh, { filter: gl.NEAREST });
+  post.scene = target(state.rw, state.rh, { filter: gl.NEAREST, count: 2 });
 }
 
 let resizeTimer = 0;
@@ -443,15 +474,9 @@ function inBox(b, uv, pad) {
   return uv[0] > b[0] - pad && uv[0] < b[1] + pad && uv[1] > b[2] - pad && uv[1] < b[3] + pad;
 }
 function targetAt(uv) {
-  const R = state.rocket;
-  if (R.lift < 30) {
-    const rb = screenBox([[R.x - 1.4, R.lift - 0.4, R.z], [R.x + 1.4, R.lift + 8.2, R.z]]);
-    if (inBox(rb, uv, 0.05)) return 'rocket';
-  }
-  const E = state.ele;
-  const front = Math.cos(E.turn) >= 0 ? -1 : 1;
-  const eb = screenBox([[E.x + front * 2.6, 0, E.z], [E.x - front * 1.7, 5.9, E.z]]);
-  if (inBox(eb, uv, 0.03)) return 'elephant';
+  const y = DECK + state.rocket.lift;
+  if (state.rocket.lift < 30 && inBox(screenBox([[-0.5, y, 0], [0.5, y + 4.9, 0]]), uv, 0.03)) return 'rocket';
+  if (inBox(screenBox([[-3.4, 0, 0], [1.9, DECK + 0.2, 0]]), uv, 0.01)) return 'elephant';
   return null;
 }
 
@@ -461,7 +486,7 @@ function setHover(target) {
     hovered = target;
     // No labels: things just stir when you come near.
     if (target === 'elephant') state.ele.startle = Math.max(state.ele.startle, 0.35);
-    else if (target === 'rocket' && state.rocket.mode === 'idle') state.rocket.cough = 1;
+    else if (target === 'rocket' && state.rocket.mode === 'idle') state.rocket.shake = 0.35;
   }
 }
 
@@ -494,13 +519,13 @@ canvas.addEventListener('pointerdown', (e) => {
 
   // a click on the eclipse: the diamond ring, the last sliver of sun on the limb
   const sp = project([state.cam[0] + state.sun[0] * 1000, state.cam[1] + state.sun[1] * 1000, state.cam[2] + state.sun[2] * 1000]);
-  if (Math.hypot(sp[0] - pointer.x, sp[1] - pointer.y) < SUN_R * state.focal * 1.7) {
+  if (!target && Math.hypot(sp[0] - pointer.x, sp[1] - pointer.y) < SUN_R * state.focal * 1.25) {
     const ang = Math.PI * 0.25 + (Math.random() - 0.5) * 1.4;
-    state.diamond = { dir: [Math.cos(ang), Math.sin(ang)], t: 0, w: 0 };
+    state.diamond = { dir: [Math.cos(ang), Math.sin(ang)], t: 0, w: 0, rate: 1.3 };
   }
 
   // Every click: a drop in the water, a flare of the light and the corona,
-  // and the slabs near the light are flung outward.
+  // and the treads near the light are flung outward.
   const g = groundAt([pointer.x, pointer.y]);
   if (g) addDrop(g[0], g[1], g[0], g[1], 0.45, -0.5);   // only a click on the water touches it
   drag.down = true;
@@ -521,10 +546,10 @@ canvas.addEventListener('pointerdown', (e) => {
   } else if (target === 'rocket') {
     const R = state.rocket;
     if (R.mode === 'idle') {
-      R.mode = 'launch';
+      R.mode = 'rise';   // it floats clear of the elephant before anything burns
       R.t = 0;
-      R.trail = { age: 0, top: 0, str: 1 };
-      audio.launch();
+      state.ele.trunkT = -1.2;
+      state.ele.snap = 2;
     } else {
       R.shake = 1;
     }
@@ -547,17 +572,22 @@ const motion = reduceMotion ? 0.35 : 1;
 
 function update(dt, t, now) {
   // the light
-  const idle = !pointer.active || now - pointer.last > 9;
+  const idle = still ? lightAt.length !== 2 : !pointer.active || now - pointer.last > 9;
   let want;
   if (!idle) {
     const rd = rayAt([pointer.x, pointer.y]);
-    const tz = (-8 - state.cam[2]) / rd[2];
-    want = [state.cam[0] + rd[0] * tz, state.cam[1] + rd[1] * tz, -8];
-    want[1] = clamp(want[1], 0.35, 7);
+    const plane = 2.0;   // just in front of the elephant
+    const tz = (plane - state.cam[2]) / rd[2];
+    want = [state.cam[0] + rd[0] * tz, clamp(state.cam[1] + rd[1] * tz, 0.3, 12.5), plane];
   } else {
-    want = [Math.sin(t * 0.17) * 5, 1.6 + Math.sin(t * 0.29) * 0.8, -8 + Math.sin(t * 0.11) * 2];
+    // left alone, it climbs the stairs to the hatch and comes back down: this way
+    const f = 0.5 - 0.5 * Math.cos(Math.max(0, t - 2) * 0.085);
+    const p = stairAt(f);
+    const out = 0.5 * (1 - f);
+    const l = Math.hypot(p[0], p[2]);
+    want = [p[0] + p[0] / l * out, p[1] + 0.62 + 0.1 * Math.sin(t * 0.9), p[2] + p[2] / l * out];
   }
-  const k = damp(idle ? 0.8 : 5, dt);
+  const k = damp(idle ? 1.4 : 5, dt);
   for (let i = 0; i < 3; i++) state.orb[i] += (want[i] - state.orb[i]) * k;
   const flick = 1 + Math.sin(t * 7.1) * 0.015 + Math.sin(t * 13.7) * 0.01;
   // it kindles a moment after the scene appears
@@ -567,82 +597,97 @@ function update(dt, t, now) {
   const hot = clamp(state.flare, 0, 1);
   state.orbCol = [1.0, 0.76 + 0.08 * hue + 0.1 * hot, 0.5 + 0.16 * hue + 0.2 * hot];
 
-  // the elephant paces its lane; at each end it turns slowly, head toward us
+  // the camera: a slow glide in at the start, then a lean with the pointer
+  const intro = reduceMotion ? 0 : (1 - clamp(t / 7.5, 0, 1)) ** 4;
+  const lean = reduceMotion || idle ? [0, 0] : [pointer.x * 0.85, pointer.y * 0.16];
+  for (let i = 0; i < 2; i++) {
+    state.pan[i] += (lean[i] - state.pan[i]) * damp(1.6, dt);
+    if (Math.abs(lean[i] - state.pan[i]) < 2e-4) state.pan[i] = lean[i];   // come fully to rest
+  }
+  placeCamera([state.pan[0] - 3.2 * intro, state.pan[1] + 0.25 * intro, 5 * intro]);
+  state.expo = 1 + 1.6 * Math.exp(-t * 1.5);
+
+  // the elephant stands: it breathes, follows the light, and now and then shifts a foot
   const E = state.ele;
-  const speed = 0.2;
-  const c = Math.cos(E.turn), sn = Math.sin(E.turn);
-  const toWorld = (lx, lz) => [E.x + c * lx + sn * lz, E.z - sn * lx + c * lz];
-  if (E.turnT >= 0) {
-    E.turnT += dt / 6;
-    const k2 = Math.min(1, E.turnT);
-    E.turn = E.turnFrom + (E.turnTo - E.turnFrom) * k2 * k2 * (3 - 2 * k2);
-    if (E.turnT >= 1) E.turnT = -1;
-  } else {
-    const heading = Math.cos(E.turn) > 0 ? -1 : 1;   // facing -x or +x
-    E.x += heading * speed * dt;
-    if ((heading < 0 && E.x < E.lane[0]) || (heading > 0 && E.x > E.lane[1])) {
-      E.turnFrom = E.turn;
-      E.turnTo = heading < 0 ? Math.PI : 0;
-      E.turnT = 0;
+  E.breath += dt * 1.15;
+  if (E.step) {
+    const s = E.step;
+    s.t += dt / 1.7;
+    const k2 = Math.min(1, s.t);
+    s.foot.x = s.from + (s.to - s.from) * k2 * k2 * (3 - 2 * k2);
+    s.foot.lift = Math.sin(Math.PI * k2) ** 1.5;
+    if (k2 >= 1) {
+      s.foot.lift = 0;
+      const i = E.feet.indexOf(s.foot);
+      const fx = (i < 2 ? -0.84 : 0.98) + s.foot.x;
+      const fz = i === 0 || i === 3 ? 0.42 : -0.42;
+      addDrop(fx, fz, fx, fz, 0.24, -0.09);
+      E.step = null;
     }
+  } else if ((E.next -= dt) < 0) {
+    const foot = E.feet[Math.floor(Math.random() * 4)];
+    E.step = { foot, from: foot.x, to: -Math.sign(foot.x) * (0.08 + Math.random() * 0.16), t: 0 };
+    E.next = 6 + Math.random() * 7;
   }
-  const prevPhase = E.phase;
-  E.phase += (speed * Math.PI / 0.64) * dt;   // keeps stepping while turning
-  // footfalls ripple the water
-  for (let i = 0; i < 4; i++) {
-    const off = i === 0 || i === 3 ? 0 : Math.PI;
-    if (Math.cos(prevPhase + off) < 0 && Math.cos(E.phase + off) >= 0) {
-      const [fx, fz] = toWorld((i < 2 ? -0.84 : 0.98) + Math.sin(E.phase + off) * 0.32, i === 0 || i === 3 ? 0.4 : -0.4);
-      addDrop(fx, fz, fx, fz, 0.2, -0.07);
-    }
-  }
-  const [hx, hz] = toWorld(-1.55, 0);
-  const v0 = sub(state.orb, [hx, 5.0, hz]);
-  const v = [c * v0[0] - sn * v0[2], v0[1], sn * v0[0] + c * v0[2]];   // into the elephant's own frame
+  const v = sub(state.orb, [-1.55, 6.05, 0]);
   const yaw = clamp(Math.atan2(v[2], -v[0]), -0.6, 0.6);
-  const pitch = clamp(Math.atan2(v[1], Math.hypot(v[0], v[2])), -0.45, 0.35);
+  const pitch = clamp(Math.atan2(v[1], Math.hypot(v[0], v[2])), -0.35, 0.35);
   E.snap = Math.max(0, E.snap - dt);
   const headSpeed = E.snap > 0 ? 7 : 1.2;
   E.yaw += (yaw - E.yaw) * damp(headSpeed, dt);
   E.pitch += (pitch - E.pitch) * damp(headSpeed, dt);
   E.trunkT += dt;
-  const tw = E.trunkT < 3.2 ? Math.min(1, E.trunkT / 0.22) * Math.min(1, (3.2 - E.trunkT) / 1.0) : 0;
+  const tw = E.trunkT > 0 && E.trunkT < 3.2 ? Math.min(1, E.trunkT / 0.22) * Math.min(1, (3.2 - E.trunkT) / 1.0) : 0;
   E.trunk += (tw - E.trunk) * damp(14, dt);
   E.startle *= Math.exp(-dt * 3.5);
 
   // the rocket: idle, rise, gone, return
   const R = state.rocket;
   R.t += dt;
-  R.cough *= Math.exp(-dt * 4);
   R.shake *= Math.exp(-dt * 5);
   const T = R.trail;
   if (T.str > 0) {
     T.age += dt;
-    if (R.mode === 'launch') T.top = Math.max(T.top, Math.min(R.lift, 45));
+    if (R.mode === 'launch') T.top = Math.max(T.top, DECK + Math.min(R.lift, 45));
     else T.str = Math.max(0, T.str - dt / 16);
   }
-  if (R.mode === 'launch') {
+  const HOVER = 2.4;   // it lights and cuts its engine this far above the platform
+  if (R.mode === 'rise') {
+    const p = Math.min(1, R.t / 2.6);
+    R.lift = HOVER * p * p * (3 - 2 * p);
+    if (p >= 1) {
+      R.mode = 'launch';
+      R.t = 0;
+      R.trail = { age: 0, top: 0, str: 1 };
+      audio.launch();
+      shocks.push({ o: [0, DECK + 2, 0], water: false, age: 0, str: 1, hit: new Set(['rocket']) });
+    }
+  } else if (R.mode === 'launch') {
     R.fire = Math.min(1, R.t / 0.12);
     R.shake = Math.max(R.shake, R.t < 0.5 ? 1 : 0);
-    R.lift = Math.max(0, R.t - 0.35) ** 2 * 1.1;
+    R.lift = HOVER + Math.max(0, R.t - 0.25) ** 2 * 1.1;
     if (R.lift > 60) { R.mode = 'gone'; R.t = 0; }
   } else if (R.mode === 'gone') {
     R.fire = 0;
     if (R.t > 6) { R.mode = 'land'; R.t = 0; }
   } else if (R.mode === 'land') {
     const p = Math.min(1, R.t / 9);
-    R.lift = 40 * (1 - p) ** 3;
+    R.lift = HOVER + 40 * (1 - p) ** 3;
     R.fire = p < 1 ? 0.55 + 0.45 * (1 - p) : 0;
-    if (p >= 1) { R.mode = 'idle'; R.lift = 0; R.fire = 0; }
+    if (p >= 1) { R.mode = 'dock'; R.t = 0; R.fire = 0; }
+  } else if (R.mode === 'dock') {
+    const p = Math.min(1, R.t / 2.4);
+    R.lift = HOVER * (1 - p * p * (3 - 2 * p));
+    if (p >= 1) { R.mode = 'idle'; R.lift = 0; }
   }
 
   state.flare *= Math.exp(-dt * 2.2);
   const D = state.diamond;
   if (D.t >= 0) {
     D.t += dt;
-    D.w = D.t < 0.15 ? D.t / 0.15 : Math.exp(-(D.t - 0.5) * 1.3) * (D.t < 0.5 ? 1 : 1);
+    D.w = D.t < 0.15 && D.rate > 1 ? D.t / 0.15 : Math.exp(-(D.t - 0.5) * D.rate);
     D.w = Math.min(1, D.w);
-    if (D.t > 5) { D.t = -1; D.w = 0; }
+    if (D.t > 8) { D.t = -1; D.w = 0; }
   }
 
   // a meteor every so often
@@ -676,7 +721,7 @@ function update(dt, t, now) {
   audio.swish(drag.speed);
 
   updateShocks(dt);
-  updateStones(dt, t);
+  updateSteps(dt, t);
 }
 
 function updateShocks(dt) {
@@ -691,12 +736,12 @@ function updateShocks(dt) {
       sh.hit.add(key);
       return d;
     };
-    stones.forEach((st, i) => {
+    steps.forEach((st, i) => {
       const d = reached(i, st.p);
       if (d < 0) return;
       const dir = sub(st.p, sh.o);
       const l = Math.hypot(...dir) || 1e-3;
-      const k = 7 * fall / (1 + d * 0.25);
+      const k = 5.5 * fall / (1 + d * 0.3);
       for (let j = 0; j < 3; j++) {
         st.v[j] += (dir[j] / l) * k;
         st.w[j] += (Math.random() - 0.5) * 5 * k / 7;
@@ -704,66 +749,65 @@ function updateShocks(dt) {
       st.v[1] += k * 0.3;
     });
     const E = state.ele;
-    const de = reached('ele', [E.x - 0.6, 3, E.z]);
+    const de = reached('ele', [-0.6, 4, 0]);
     if (de >= 0) {
       E.startle = Math.max(E.startle, clamp(1.2 * fall / (1 + de * 0.08), 0.25, 1));
       E.snap = Math.max(E.snap, 0.8);
     }
     const R = state.rocket;
-    if (reached('rocket', [R.x, R.lift + 2, R.z]) >= 0) R.shake = Math.max(R.shake, 0.8 * fall);
+    if (reached('rocket', [0, DECK + R.lift + 2, 0]) >= 0) R.shake = Math.max(R.shake, 0.8 * fall);
   }
   while (shocks.length && shocks[0].age * SHOCK_SPEED > 45) shocks.shift();
 }
 
-function updateStones(dt, t) {
+// The treads are small rigid bodies on springs. They give a little under the light;
+// a shock scatters them, and then they find their places again.
+function updateSteps(dt, t) {
   const orb = state.orb;
-  const R = 5;
-  for (const st of stones) {
+  const R = 2.1;
+  for (const st of steps) {
     const f = [0, 0, 0];
-    const d = sub(orb, st.p);
+    const d = sub(st.p, orb);
     const dist = Math.hypot(...d) || 1e-3;
     if (dist < R) {
-      // clump around the light: spring toward a shell, plus a slow swirl
       const w = 1 - dist / R;
-      const wk = w * w * (3 - 2 * w);
-      const shell = 0.55 + st.r * 1.5;
-      const pull = (dist - shell) * 9 * wk;
-      const swirl = cross(d, [0, 0, 1]);
-      const sl = Math.hypot(...swirl) || 1;
-      for (let i = 0; i < 3; i++) f[i] += (d[i] / dist) * pull + (swirl[i] / sl) * 2.6 * wk;
+      const push = w * w * (3 - 2 * w) * 1.1 * state.orbI;
+      for (let i = 0; i < 3; i++) f[i] += (d[i] / dist) * push;
     }
-    const bob = Math.sin(t * 0.35 + st.seed) * 0.2;
-    const home = [st.home[0], st.home[1] + bob, st.home[2]];
-    for (let i = 0; i < 3; i++) f[i] += (home[i] - st.p[i]) * 0.35;
-    for (const o of stones) {
+    // a slow swell travels up the stairs
+    const home = [st.home[0], st.home[1] + Math.sin(t * 0.8 - st.i * 0.33) * 0.03, st.home[2]];
+    for (let i = 0; i < 3; i++) f[i] += (home[i] - st.p[i]) * 3.2;
+    for (const o of steps) {
       if (o === st) continue;
       const dd = sub(st.p, o.p);
       const dl = Math.hypot(...dd) || 1e-3;
-      const minD = (st.r + o.r) * 0.95;
-      if (dl < minD) for (let i = 0; i < 3; i++) f[i] += (dd[i] / dl) * (minD - dl) * 40;
+      if (dl < 0.42) for (let i = 0; i < 3; i++) f[i] += (dd[i] / dl) * (0.42 - dl) * 30;
     }
-    const damping = Math.exp(-1.5 * dt);
+    const damping = Math.exp(-1.7 * dt);
     for (let i = 0; i < 3; i++) st.v[i] = (st.v[i] + f[i] * dt) * damping;
   }
-  for (const st of stones) {
+  for (const st of steps) {
     for (let i = 0; i < 3; i++) st.p[i] += st.v[i] * dt;
     // touch the water: splash, bounce
-    const floor = st.r * 0.55;
-    if (st.p[1] < floor) {
-      if (st.v[1] < -0.4) addDrop(st.p[0], st.p[2], st.p[0], st.p[2], 0.25 + st.r, clamp(st.v[1] * 0.06, -0.35, 0));
-      st.p[1] = floor;
+    if (st.p[1] < 0.06) {
+      if (st.v[1] < -0.4) addDrop(st.p[0], st.p[2], st.p[0], st.p[2], 0.4, clamp(st.v[1] * 0.05, -0.25, 0));
+      st.p[1] = 0.06;
       st.v[1] = Math.abs(st.v[1]) * 0.3;
       st.v[0] *= 0.7;
       st.v[2] *= 0.7;
     }
-    // tumble: spin picks up from motion, then settles
+    // turn back toward its own orientation: the axis of (home * inverse(current))
     const tq = cross([0, 1, 0], st.v);
-    // and an upright-seeking torque brings order back after a disturbance
-    const [ux, uy, uz, uw] = st.q;
-    const up = [2 * (ux * uy - uz * uw), 1 - 2 * (ux * ux + uz * uz), 2 * (uy * uz + ux * uw)];
-    const right = cross(up, [0, 1, 0]);
-    const ad = Math.exp(-1.1 * dt);
-    for (let i = 0; i < 3; i++) st.w[i] = (st.w[i] + (tq[i] * 0.5 + right[i] * 2.2) * dt) * ad;
+    const [hx, hy, hz, hw] = st.hq;
+    const [cx, cy, cz, cw] = st.q;
+    const e = [
+      -hw * cx + hx * cw - hy * cz + hz * cy,
+      -hw * cy + hx * cz + hy * cw - hz * cx,
+      -hw * cz - hx * cy + hy * cx + hz * cw,
+    ];
+    const side = hw * cw + hx * cx + hy * cy + hz * cz < 0 ? -1 : 1;
+    const ad = Math.exp(-2.0 * dt);
+    for (let i = 0; i < 3; i++) st.w[i] = (st.w[i] + (tq[i] * 0.6 + e[i] * side * 8) * dt) * ad;
     const [qx, qy, qz, qw] = st.q;
     const [wx, wy, wz] = st.w;
     const nq = [
@@ -777,50 +821,49 @@ function updateStones(dt, t) {
   }
 }
 
-function uploadStones(u) {
-  stones.forEach((st, i) => {
-    stoneBuf.c.set([st.p[0], st.p[1], st.p[2], st.r], i * 4);
-    stoneBuf.b.set(st.b, i * 3);
-    const [x, y, z, w] = st.q;
-    // rotation matrix R (local -> world), written row-major so GLSL reads R^T (world -> local)
-    stoneBuf.r.set([
-      1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w),
-      2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w),
-      2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y),
-    ], i * 9);
+function uploadSteps(u) {
+  let reach = 0;
+  steps.forEach((st, i) => {
+    stepBuf.c.set(st.p, i * 4);
+    stepBuf.q.set(st.q, i * 4);
+    reach = Math.max(reach, Math.hypot(st.p[0], st.p[1] - 4.5, st.p[2]));
   });
-  gl.uniform4fv(u.uStone, stoneBuf.c);
-  gl.uniform3fv(u.uStoneB, stoneBuf.b);
-  gl.uniformMatrix3fv(u.uStoneR, false, stoneBuf.r);
+  gl.uniform4fv(u.uStep, stepBuf.c);
+  gl.uniform4fv(u.uStepQ, stepBuf.q);
+  gl.uniform4f(u.uStairs, 0, 4.5, 0, reach + TREAD_R);
 }
 
 function sceneUniforms(jx, jy) {
   const { u } = P.scene;
   const R = state.rocket;
   const E = state.ele;
-  const shake = still ? 0 : (Math.random() - 0.5) * 0.06 * R.shake;
+  const shake = still ? 0 : (Math.random() - 0.5) * 0.035 * R.shake;
   view(u);
   skyUniforms(u);
   gl.uniform2f(u.uRes, state.rw, state.rh);
   gl.uniform2f(u.uJitter, jx, jy);
   gl.uniform3fv(u.uCam, state.cam);
+  gl.uniform3fv(u.uPrevCam, state.prevCam);
   gl.uniform3fv(u.uOrb, state.orb);
   gl.uniform1f(u.uOrbI, state.orbI);
   gl.uniform3fv(u.uOrbCol, state.orbCol);
   gl.uniform4fv(u.uShock, shockUniforms());
-  gl.uniform4f(u.uEle, E.x, E.phase, E.yaw, E.pitch);
-  gl.uniform1f(u.uEleZ, E.z);
-  gl.uniform1f(u.uEleTurn, E.turn);
+  gl.uniform4f(u.uEle, 0, E.breath, E.yaw, E.pitch);
+  gl.uniform2fv(u.uFoot, E.feet.flatMap((f) => [f.x, f.lift]));
   gl.uniform1f(u.uTrunk, E.trunk);
   gl.uniform1f(u.uStartle, E.startle);
-  gl.uniform3f(u.uRocket, R.x + shake, R.lift + Math.abs(shake) * 0.5, R.z);
-  gl.uniform1f(u.uFire, Math.max(R.fire, R.cough * 0.35));
+  // it rides the elephant's breathing until it lets go
+  const bob = Math.sin(E.breath) * 0.022 - E.startle * 0.10;
+  gl.uniform1f(u.uDeck, DECK + bob);
+  gl.uniform3f(u.uRocket, R.x + shake, DECK + R.lift + bob * Math.max(0, 1 - R.lift * 4) + Math.abs(shake) * 0.3, R.z);
+  gl.uniform3fv(u.uMan, state.man);
+  gl.uniform1f(u.uFire, R.fire);
   gl.uniform4f(u.uTrail, R.x, R.z, R.trail.top, R.trail.str);
   gl.uniform1f(u.uTrailAge, R.trail.age);
   gl.uniform1i(u.uFrame, frameNo);
   gl.uniform1f(u.uWaterOn, 1);
   gl.uniform4f(u.uWaterRect, WATER.minX, WATER.minZ, WATER.size, 1 / SIM);
-  uploadStones(u);
+  uploadSteps(u);
 }
 
 function skyUniforms(u) {
@@ -848,6 +891,7 @@ function render(fade, accumulated) {
   const dst = post.hist[1 - post.cur];
   use(P.taa, dst.fb, ow, oh);
   bind(UNIT.uCur, post.scene.tex);
+  bind(UNIT.uMotion, post.scene.tex2);
   bind(UNIT.uHist, src.tex);
   gl.uniform2f(P.taa.u.uRes, rw, rh);
   gl.uniform2f(P.taa.u.uOut, ow, oh);
@@ -866,6 +910,21 @@ function render(fade, accumulated) {
   gl.uniform2f(P.bloomIn.u.uDst, B[0].w, B[0].h);
   bind(UNIT.uImg, dst.tex);
   draw();
+  // shafts of light, from the same bright image
+  const [S0, S1] = post.shaft;
+  const [sx, sy] = project(state.cam.map((c, i) => c + state.sun[i] * 1000));
+  use(P.shaft, S0.fb, S0.w, S0.h);
+  gl.uniform2f(P.shaft.u.uDst, S0.w, S0.h);
+  gl.uniform2f(P.shaft.u.uSunAt, sx * oh / ow * 0.5 + 0.5, sy * 0.5 + 0.5);
+  gl.uniform1f(P.shaft.u.uAspect, 2 * ow / oh);
+  bind(UNIT.uImg, B[0].tex);
+  draw();
+  use(P.bloom, S1.fb, S1.w, S1.h);
+  gl.uniform2f(P.bloom.u.uTexel, 1 / S0.w, 1 / S0.h);
+  gl.uniform1f(P.bloom.u.uUp, 1);
+  bind(UNIT.uImg, S0.tex);
+  draw();
+
   for (let i = 1; i < B.length; i++) {
     use(P.bloom, B[i].fb, B[i].w, B[i].h);
     gl.uniform2f(P.bloom.u.uTexel, 1 / B[i - 1].w, 1 / B[i - 1].h);
@@ -890,9 +949,12 @@ function render(fade, accumulated) {
   skyUniforms(P.out.u);
   bind(UNIT.uImg, dst.tex);
   bind(UNIT.uBloom, B[0].tex);
+  bind(UNIT.uShaft, S1.tex);
+  gl.uniform1f(P.out.u.uExpo, state.expo);
   gl.uniform1f(P.out.u.uFade, fade);
   gl.uniform1f(P.out.u.uSharp, renderScale < 0.95 ? 0.1 : 0);
   draw();
+  state.prevCam = state.cam.slice();
 }
 
 // The light falls on the type as well.
@@ -955,7 +1017,7 @@ function frame(nowMs) {
   }
   frameNo++;
   root.dataset.frames = frameNo;
-  const f = clamp((nowMs - start) / 2200, 0, 1);
+  const f = clamp((nowMs - start) / 900, 0, 1);
   render(f * f * (3 - 2 * f), 0);
   lightType();
   adapt(nowMs, realDt);

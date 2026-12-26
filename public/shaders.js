@@ -22,7 +22,6 @@ precision highp int;
 `;
 
 const NOISE = `
-float hash11(float p) { p = fract(p * 0.1031); p *= p + 33.33; p *= p + p; return fract(p); }
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 vec2 hash22(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
 float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
@@ -60,18 +59,26 @@ mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
 // does not cover (behind the camera). Totality: steel blue overhead, and a
 // 360-degree sunset where the shadow of the moon ends.
 const AIR = `
-const float SUN_R = 0.07;
-const vec3 COR_COL = vec3(0.84, 0.91, 1.0);
+const float SUN_R = 0.103;
+const vec3 COR_COL = vec3(0.93, 0.955, 1.0);
 vec3 air(vec3 rd, vec3 sun) {
   float y = max(rd.y, 0.0);
   float toward = 0.5 + 0.5 * dot(normalize(rd.xz + 1e-5), normalize(sun.xz));
-  vec3 col = mix(vec3(0.0085, 0.0145, 0.0255), vec3(0.0011, 0.0021, 0.0050), pow(smoothstep(0.0, 0.62, y), 0.55));
-  col += vec3(0.030, 0.019, 0.022) * exp(-y / 0.085) * (0.5 + 0.5 * toward);
-  col += vec3(0.135, 0.044, 0.016) * exp(-y / 0.034) * (0.42 + 0.58 * toward * toward);
-  col += vec3(0.120, 0.066, 0.020) * exp(-y / 0.014) * (0.35 + 0.65 * toward * toward);
+  float t3 = toward * toward * toward;
+  vec3 col = mix(vec3(0.0050, 0.0088, 0.0160), vec3(0.0009, 0.0019, 0.0044), pow(smoothstep(0.0, 0.55, y), 0.6));
+  col += vec3(0.052, 0.025, 0.013) * exp(-y / 0.060) * (0.18 + 0.82 * t3);
+  col += vec3(0.250, 0.096, 0.030) * exp(-y / 0.022) * (0.15 + 0.85 * t3);
   float a = acos(clamp(dot(rd, sun), -1.0, 1.0));
-  col += COR_COL * (0.020 / (1.0 + (a / 0.13) * (a / 0.13)) + 0.004 / (1.0 + (a / 0.5) * (a / 0.5)));
+  col += COR_COL * 0.026 / (1.0 + sq(a / 0.16)) + vec3(0.0035, 0.0052, 0.0080) / (1.0 + sq(a / 0.5));
   return col;
+}
+// Light scattered toward us by the mist: strongest looking into the eclipse.
+vec3 mistCol(vec3 rd, vec3 sun) {
+  float a = acos(clamp(dot(rd, sun), -1.0, 1.0));
+  float low = exp(-max(rd.y, 0.0) / 0.07);
+  return vec3(0.0030, 0.0040, 0.0062)
+       + vec3(0.060, 0.058, 0.058) / (1.0 + sq(a / 0.19))
+       + vec3(0.100, 0.046, 0.019) * low / (1.0 + sq(a / 0.42));
 }
 `;
 
@@ -123,14 +130,14 @@ vec3 skyMoving(vec3 rd, vec4 A, vec4 B) {
     vec2 bd = uDiamond.xy, tn = vec2(-bd.y, bd.x);
     vec2 q = s - bd * SUN_R;
     float d2 = dot(q, q);
-    float g = 40.0 / (1.0 + d2 / 4e-6) + 2.2 / (1.0 + d2 / 6e-5) + 0.11 / (1.0 + d2 / 1.0e-3);
+    float g = 70.0 * pow(1.0 + d2 / 1.4e-5, -1.5) + 3.6 * pow(1.0 + d2 / 2.6e-4, -1.5) + 0.030 / (1.0 + d2 / 3.0e-3);
     // thin diffraction spikes, the way a stopped-down lens draws them
     vec2 qa = abs(q);
     g += 1.4 * (exp(-qa.y * 1800.0 - qa.x * 60.0) + exp(-qa.x * 1800.0 - qa.y * 60.0));
     for (int k = 0; k < 4; k++) {
       float o = (float(k) - 1.5) * 0.11 + (k > 1 ? 0.12 : -0.12);
       vec2 bq = s - (bd * cos(o) + tn * sin(o)) * SUN_R;
-      g += (6.0 - 1.2 * abs(float(k) - 1.5)) / (1.0 + dot(bq, bq) / 1.0e-6);
+      g += (6.0 - 1.2 * abs(float(k) - 1.5)) / (1.0 + dot(bq, bq) / 2.4e-6);
     }
     col += vec3(1.0, 0.97, 0.92) * dia * g * mix(1.0, 0.15, B.a);
   }
@@ -163,7 +170,7 @@ vec3 corona(vec2 n, float r) {
   float s2 = max(1.0 - c * c, 1e-3);
   float L = r / s2;
   float inner = 0.85 * pow(r, -11.0);
-  float outer = 0.30 * pow(r, -3.4) + 0.080 * pow(r, -2.0);
+  float outer = 0.34 * pow(r, -3.6) + 0.050 * pow(r, -2.2);
 
   // threads lean toward the equator as they climb
   float lean = (1.0 - 1.0 / r) * 0.42 * c * dot(n, eq);
@@ -174,7 +181,7 @@ vec3 corona(vec2 n, float r) {
     float off = k == 0 ? -0.24 : k == 1 ? 0.17 : k == 2 ? 0.5 : k == 3 ? -0.1 : k == 4 ? 0.36 : -0.5;
     vec2 d = rot(off) * (k < 3 ? eq : -eq);
     float amp = k == 0 ? 1.0 : k == 1 ? 0.75 : k == 2 ? 0.5 : k == 3 ? 0.95 : k == 4 ? 0.55 : 0.35;
-    helm += amp * pow(max(dot(nb, d), 0.0), (7.0 + 5.0 * mod(fk, 3.0)) * r);
+    helm += amp * pow(max(dot(nb, d), 0.0), (5.0 + 4.0 * mod(fk, 3.0)) * mix(r, 1.6, 0.5));
   }
   float eqw = s2 * s2;
   float shape = 0.16 + 0.30 * eqw + 2.7 * helm;
@@ -185,18 +192,19 @@ vec3 corona(vec2 n, float r) {
   float arch = vnoise(vec2(log(L) * 44.0, 3.0));
   float arches = 1.0 + (arch - 0.5) * 0.16 * min(1.0, helm) * (1.0 - smoothstep(1.2, 2.0, r));
   float fil = 1.0;
-  float f = 9.0, a = 0.34;
+  float f = 5.0, a = 0.24;
   for (int o = 0; o < 5; o++) {
     float v = vnoise(nb * f + vec2(float(o) * 7.3, log(r) * 1.3));
     // ridged: thin bright threads on a darker field
     v = 1.0 - abs(2.0 * v - 1.0);
     fil += a * (v * v - 0.36);
-    f *= 2.13; a *= 0.86;
+    f *= 2.13; a *= 0.80;
   }
-  fil = max(mix(1.0, fil, grow), 0.08);
+  // threads dissolve with height; what is left far out is broad and soft
+  fil = max(mix(1.0, fil, grow * mix(1.0, 0.22, smoothstep(1.3, 2.6, r))), 0.1);
 
   float I = inner * (0.85 + 0.15 * eqw) * mix(1.0, fil, 0.25) + outer * shape * plumes * arches * fil;
-  vec3 tint = mix(vec3(1.0, 0.975, 0.94), vec3(0.78, 0.86, 1.0), smoothstep(1.05, 2.4, r));
+  vec3 tint = mix(vec3(1.0, 0.975, 0.94), vec3(0.60, 0.77, 1.0), smoothstep(1.05, 2.8, r));
   return tint * I;
 }
 
@@ -206,8 +214,8 @@ float prominences(vec2 n, float r) {
   for (int k = 0; k < 4; k++) {
     float ang = k == 0 ? 2.25 : k == 1 ? -0.55 : k == 2 ? 3.9 : 0.6;
     vec2 d = vec2(cos(ang), sin(ang)), tn = vec2(-d.y, d.x);
-    float w = k == 1 ? 0.10 : k == 3 ? 0.04 : 0.065;
-    float hgt = k == 1 ? 0.085 : k == 3 ? 0.04 : 0.055;
+    float w = k == 1 ? 0.050 : k == 3 ? 0.022 : 0.032;
+    float hgt = k == 1 ? 0.042 : k == 3 ? 0.02 : 0.028;
     vec2 q = vec2(dot(n, tn) * r / w, (r - 0.995) / hgt);
     q.x += (vnoise(q * 2.0 + float(k) * 5.0) - 0.5) * 0.5;
     float e = length(q) - 1.0;
@@ -228,7 +236,7 @@ vec3 moonFace(vec2 q) {
   vec2 ty = s - vec2(0.12, -0.72);
   float ray = vnoise(vec2(atan(ty.y, ty.x) * 5.0, 1.0));
   v += 0.5 * smoothstep(0.6, 0.95, ray) * exp(-length(ty) * 2.6) + 0.8 * exp(-dot(ty, ty) * 260.0);
-  return vec3(0.0052, 0.0070, 0.0108) * v * (0.72 + 0.28 * z);
+  return vec3(0.0020, 0.0028, 0.0046) * v * (0.72 + 0.28 * z);
 }
 
 /* ---------- stars ---------- */
@@ -275,11 +283,10 @@ float eroded(vec2 p, int oct) {
   }
   return a;
 }
-// quiet under the eclipse, a massif to the left, shoulders to the right
+// two walls opening onto the eclipse
 float rangeEnv(float az) {
-  float sunAz = atan(uSun.x, -uSun.z);
-  float u = az - sunAz;
-  return 0.40 + 0.95 * exp(-sq((u + 0.60) / 0.30)) + 0.36 * exp(-sq((u - 0.55) / 0.22)) - 0.12 * exp(-sq(u / 0.16));
+  float u = az - atan(uSun.x, -uSun.z);
+  return 0.16 + 0.62 * smoothstep(0.10, 0.44, -u) + 0.50 * smoothstep(0.13, 0.50, u) + 0.20 * exp(-sq((u + 0.27) / 0.07));
 }
 float height(vec2 p, int oct) {
   float r = length(p);
@@ -341,19 +348,17 @@ vec4 terrain(vec3 rd) {
   float ks = kd > 0.0 ? terrainShadow(p + n * 0.02, key) : 0.0;
   float cs = max(dot(n, uSun), 0.0);
   float ch = cs > 0.0 ? terrainShadow(p + n * 0.02, uSun) : 0.0;
-  vec3 light = vec3(0.040, 0.050, 0.076) * kd * ks
-             + COR_COL * vec3(0.24) * cs * ch
-             + mix(vec3(0.009, 0.008, 0.010), vec3(0.0085, 0.0130, 0.0235), 0.5 + 0.5 * n.y);
+  vec3 light = vec3(0.011, 0.014, 0.020) * kd * ks
+             + COR_COL * vec3(0.34) * cs * ch
+             + mix(vec3(0.0045, 0.0045, 0.0055), vec3(0.0050, 0.0070, 0.0115), 0.5 + 0.5 * n.y);
   vec3 col = alb * light;
 
-  // air between the ranges, thickest in the valleys
-  float dens = 1.0 - exp(-0.0135 * (t - 9.0) * (0.35 + 0.9 * exp(-max(p.y, 0.0) * 1.1)));
-  vec3 far = air(normalize(vec3(rd.x, 0.045, rd.z)), uSun);
-  vec3 haze = mix(vec3(0.0085, 0.0125, 0.0215), far, 0.30);
+  // air between the ranges: each one further back sinks deeper into the glow
+  float dens = 1.0 - exp(-0.050 * (t - 9.0) * (0.35 + 1.1 * exp(-max(p.y, 0.0) * 0.9)));
+  vec3 haze = mistCol(normalize(vec3(rd.x, 0.6 * rd.y + 0.012, rd.z)), uSun);
   col = mix(col, haze, clamp(dens, 0.0, 1.0));
-  // a thin bank of mist lying on the far shore
-  float bank = exp(-max(p.y, 0.0) / (0.05 + 0.05 * vnoise(vec2(rd.x * 14.0, 2.0))));
-  col = mix(col, mix(haze, far, 0.35) * 1.05, 0.5 * bank);
+  float bank = exp(-max(p.y, 0.0) / (0.10 + 0.22 * fbm(vec2(rd.x * 9.0, 2.0))));
+  col = mix(col, haze * 1.15, 0.80 * bank);
   return vec4(col, 1.0);
 }
 
@@ -377,7 +382,7 @@ void main() {
   float lp = 1.3 / (uOut.y * uFocal * 0.5);
   float limb = smoothstep(-lp, lp, a - SUN_R);
   if (limb > 0.0) {
-    ecl = corona(n, r1) * 0.52;
+    ecl = corona(n, r1) * 0.60;
     float xs = max(a - SUN_R, 0.0);
     ecl += vec3(1.0, 0.26, 0.34) * 0.4 / (1.0 + (xs / 0.0007) * (xs / 0.0007));
     ecl += vec3(1.0, 0.16, 0.26) * prominences(n, r1) * 2.6;
@@ -387,6 +392,14 @@ void main() {
     col = mix(moonFace(n * min(r, 1.0)), col, limb);
     st = vec4(0.0);
   }
+  // thin stratus drawn across the lower sky, lit from behind
+  vec2 cq = vec2(rd.x * 5.0, rd.y * 46.0) + 0.9 * vec2(fbm(rd.xy * vec2(9.0, 30.0)), fbm(rd.xy * vec2(7.0, 22.0) + 5.0));
+  float cl = smoothstep(0.46, 0.80, fbm(cq) * 0.75 + 0.30 * fbm(cq * vec2(3.1, 2.3) + 8.0));
+  cl *= smoothstep(0.0, 0.05, rd.y) * smoothstep(0.30, 0.09, rd.y) * 0.75;
+  vec3 cc = mistCol(sr, uSun) * 1.5 + COR_COL * 0.09 / (1.0 + sq(max(r - 1.0, 0.0) / 0.55)) * smoothstep(0.9, 1.05, r);
+  col = mix(col, cc, cl * smoothstep(0.93, 1.02, r));
+  st *= 1.0 - cl;
+  ecl *= 1.0 - 0.55 * cl;
   vec4 tr = terrain(rd);
   oA = vec4(mix(col + st.rgb, tr.rgb, tr.a), st.a * (1.0 - tr.a));
   oB = vec4(ecl * (1.0 - tr.a), tr.a);
@@ -397,30 +410,34 @@ void main() {
  * ------------------------------------------------------------------ */
 
 export const SCENE_FRAG = HEAD + `
-out vec4 fragColor;   // premultiplied colour, compressed; alpha: how much of the sky is covered
+layout(location = 0) out vec4 fragColor;   // premultiplied colour, compressed; alpha: how much of the sky is covered
+layout(location = 1) out vec4 oMotion;     // how far this surface moved since the last frame, in display pixels
 
 uniform vec2  uRes;      // render resolution
 uniform vec2  uJitter;
-uniform vec3  uCam;
+uniform vec3  uCam, uPrevCam;
 uniform vec3  uOrb;
 uniform float uOrbI;
 uniform vec3  uOrbCol;
 uniform vec4  uShock[4]; // shockwave fronts: centre x, z, radius, strength
-uniform vec4  uEle;      // x, gait phase, head yaw, head pitch
-uniform float uEleZ;
-uniform float uEleTurn;  // heading (0: facing -x, pi: facing +x)
+uniform vec4  uEle;      // -, breath, head yaw, head pitch (it stands at the origin, facing -x)
+uniform vec2  uFoot[4];  // step forward or back, lift
 uniform float uTrunk;    // 0 hanging .. 1 raised
 uniform float uStartle;
-uniform vec3  uRocket;   // x, lift, z
+uniform vec3  uRocket;   // the foot of the rocket
+uniform float uDeck;     // height of the platform it stands on
+uniform vec3  uMan;      // the traveller
 uniform float uFire;
 uniform vec4  uTrail;    // launch trail: x, z, top height, strength
 uniform float uTrailAge;
 uniform int   uFrame;
 
-#define NSTONE 7
-uniform vec4  uStone[NSTONE];   // centre xyz, bounding radius
-uniform vec3  uStoneB[NSTONE];  // half extents
-uniform mat3  uStoneR[NSTONE];  // world -> local
+#define NSTEP 48
+uniform vec4 uStep[NSTEP];      // the staircase: centre of each tread
+uniform vec4 uStepQ[NSTEP];     // and its orientation, a quaternion
+uniform vec4 uStairs;           // a sphere around all of them
+const vec3 TREAD = vec3(0.46, 0.036, 0.20);
+const float TREAD_R = 0.505;
 uniform sampler2D uWater;       // r = height
 uniform vec4  uWaterRect;       // min x, min z, size, texel (uv)
 uniform float uWaterOn;
@@ -452,12 +469,9 @@ vec2 boxSpan(vec3 ro, vec3 rd, vec3 c, vec3 b) {
 }
 
 /* ---------- the elephant ---------- */
-const float LEG = 4.2;
-const vec3 ELE_C = vec3(-0.75, 3.65, 0.0), ELE_B = vec3(2.75, 3.72, 1.5);
-vec3 toEle(vec3 p) { p -= vec3(uEle.x, 0.0, uEleZ); p.xz = rot(uEleTurn) * p.xz; return p; }
-vec3 eleDir(vec3 d) { d.xz = rot(uEleTurn) * d.xz; return d; }
-
-vec3 bodyC() { return vec3(0.0, LEG + 0.55 + sin(uEle.y * 2.0) * 0.03 - uStartle * 0.12, 0.0); }
+const float LEG = 5.0;
+const vec3 ELE_C = vec3(-1.0, 4.05, 0.0), ELE_B = vec3(2.95, 4.1, 1.5);
+vec3 bodyC() { return vec3(0.0, LEG + 0.55 + sin(uEle.y) * 0.022 - uStartle * 0.10, 0.0); }
 const float HEAD = 1.13;
 vec3 toHead(vec3 p) {
   vec3 q = p - (bodyC() + vec3(-1.40, 0.52, 0.0));
@@ -479,7 +493,7 @@ float earOutline(vec2 q) {
   return smin(d, c, 0.36) * 1.16;
 }
 
-// x: distance, y: material (1 skin, 1.2 tusk, 1.4 eye)
+// x: distance, y: material (1 skin, 1.2 tusk, 1.4 eye, 1.6 cloth, 1.8 platform)
 vec2 mapEle(vec3 p) {
   gRing = -1.0; gEar = 0.0;
   vec3 bc = bodyC();
@@ -495,6 +509,8 @@ vec2 mapEle(vec3 p) {
   // a hint of spine and hip bone under the skin
   d = smin(d, cone(b, vec3(-0.9, 0.80, 0.0), vec3(1.1, 0.66, 0.0), 0.07, 0.05), 0.20);
   d = smin(d, length(vec3(b.x - 1.02, b.y - 0.52, az - 0.30)) - 0.10, 0.22);
+
+  float back = d;    // the bare body, for the saddle cloth to lie on
 
   // head
   vec3 q = toHead(p);
@@ -565,10 +581,9 @@ vec2 mapEle(vec3 p) {
     float front = i < 2 ? 1.0 : 0.0;
     float fx = i < 2 ? -0.84 : 0.98;
     float sd = (i == 0 || i == 3) ? 1.0 : -1.0;
-    float ph = uEle.y + ((i == 0 || i == 3) ? 0.0 : 3.14159);
-    float swing = max(0.0, -cos(ph));
+    float swing = uFoot[i].y;
     vec3 hip = vec3(fx, LEG + 0.28, 0.37 * sd);
-    vec3 foot = vec3(fx + sin(ph) * 0.32, 0.10 + swing * 0.22, 0.40 * sd);
+    vec3 foot = vec3(fx + uFoot[i].x, 0.10 + swing * 0.30, 0.42 * sd);
     float lb = length(p.xz - mix(foot.xz, hip.xz, clamp(p.y / LEG, 0.0, 1.0))) - 0.62;
     if (lb > 0.5) { d = min(d, lb); continue; }
     float bendy = mix(0.10, -0.12, front);
@@ -592,6 +607,22 @@ vec2 mapEle(vec3 p) {
   float tl = min(cone(p, tb, tm, 0.045, 0.024), cone(p, tm, te, 0.024, 0.016));
   tl = smin(tl, sdEll(p - te - vec3(0.0, -0.10, 0.0), vec3(0.035, 0.14, 0.03)), 0.04);
   d = smin(d, tl, 0.05);
+
+  // the saddle: a heavy cloth, then a round platform with four arms for the cargo
+  float cx = abs(b.x - 0.05);
+  if (cx < 1.3 && b.y > -1.0) {
+    float hem = -0.40 + 0.03 * cos(b.x * 19.0);
+    float fold = 0.022 * sin(b.x * 24.0 + 2.0 * sin(b.y * 4.0)) * smoothstep(0.45, -0.35, b.y);
+    float cloth = smax(back - 0.055 - fold, max(cx - 0.70, hem - b.y), 0.03) * 0.85;
+    if (cloth < d) { d = cloth; mat = 1.6; gRing = -1.0; gEar = 0.0; }
+    float rr = length(b.xz);
+    float deck = max(rr - 0.66, abs(b.y - 0.965) - 0.055);
+    deck = min(deck, max(rr - 0.50, abs(b.y - 0.86) - 0.06));
+    vec3 ap = vec3(abs(b.x), b.y, az);
+    deck = min(deck, cone(ap, vec3(0.42, 1.0, 0.42), vec3(0.34, 1.50, 0.34), 0.030, 0.022));
+    deck = min(deck, cone(ap, vec3(0.34, 1.50, 0.34), vec3(0.20, 1.62, 0.20), 0.022, 0.018));
+    if (deck < d) { d = deck; mat = 1.8; gRing = -1.0; gEar = 0.0; }
+  }
   return vec2(d, mat);
 }
 
@@ -600,17 +631,18 @@ float hide(vec3 p, float ring, float ear, float foot) {
   float s = 0.0;
   // slack folds, running down the flanks
   float w1 = vnoise3(p * vec3(3.4, 1.3, 3.0) + vec3(0.0, 0.0, 7.0));
-  s -= 0.008 * pow(1.0 - abs(2.0 * w1 - 1.0), 6.0) * (1.0 - ear);
+  s -= 0.010 * pow(1.0 - abs(2.0 * w1 - 1.0), 5.0) * (1.0 - ear);
+  s += 0.014 * (vnoise3(p * vec3(6.0, 3.2, 6.0) + 3.0) - 0.5) * (1.0 - 0.7 * ear);    // slack skin over muscle
   // creases: two crossing sets of wandering lines, which break the hide into small
   // plates, then finer crackle; each fades once it passes below a pixel
-  float f1 = 1.0 - smoothstep(0.02, 0.06, foot), f2 = 1.0 - smoothstep(0.008, 0.024, foot), f3 = 1.0 - smoothstep(0.003, 0.010, foot);
+  float f1 = 1.0 - smoothstep(0.012, 0.034, foot), f2 = 1.0 - smoothstep(0.008, 0.024, foot), f3 = 1.0 - smoothstep(0.003, 0.010, foot);
   if (f1 > 0.0) {
     vec3 wv = vec3(vnoise3(p * 2.3), vnoise3(p * 2.3 + 11.0), vnoise3(p * 7.0 + 5.0));
-    float a = dot(p, vec3(15.0, 9.0, 6.0)) + wv.x * 9.0 + wv.z * 2.2;
-    float b = dot(p, vec3(-8.0, 19.0, 9.0)) + wv.y * 9.0 + wv.z * 2.6;
+    float a = dot(p, vec3(31.0, 19.0, 12.0)) + wv.x * 11.0 + wv.z * 5.0;
+    float b = dot(p, vec3(-17.0, 39.0, 18.0)) + wv.y * 11.0 + wv.z * 6.0;
     float ga = pow(1.0 - abs(sin(a)), 4.0), gb = pow(1.0 - abs(sin(b)), 4.0);
     float where = ring >= 0.0 ? 0.35 : 1.0;
-    s -= f1 * where * (0.0058 * ga * (0.35 + 0.65 * wv.y) + 0.0070 * gb * (0.35 + 0.65 * wv.x));
+    s -= f1 * where * (0.0042 * ga * (0.2 + 0.8 * wv.y) + 0.0048 * gb * (0.2 + 0.8 * wv.x));
     if (f2 > 0.0) {
       float c = pow(1.0 - abs(sin(a * 2.7 + b * 0.9 + wv.z * 5.0)), 3.0), d = pow(1.0 - abs(sin(b * 2.3 - a * 0.7 + wv.z * 4.0)), 3.0);
       s -= f2 * 0.0020 * (c + d);
@@ -624,121 +656,176 @@ float hide(vec3 p, float ring, float ear, float foot) {
     float fr = leg ? 15.0 : 15.0 + 5.0 * u;
     float v = u * fr + 0.9 * vnoise3(p * 5.0) + 0.7 * vnoise(vec2(u * 9.0, 2.0));
     float g = pow(abs(sin(v * 3.14159)), 0.55);
-    s += (leg ? 0.0050 : 0.0125) * (g - 0.7) * f1;
+    s += (leg ? 0.0016 : 0.0070) * (0.4 + vnoise3(p * 3.1)) * (g - 0.7) * f1;
   }
   if (ear > 0.5) s += 0.006 * vnoise3(p * vec3(9.0, 5.0, 9.0));   // veins under the ear
   return s;
 }
 
 /* ---------- the rocket ---------- */
-const float RK = 1.18;    // scale
-const vec3 RK_C = vec3(0.0, 3.6, 0.0), RK_B = vec3(1.35, 3.75, 1.35);
+const vec3 RK_C = vec3(0.0, 2.45, 0.0), RK_B = vec3(0.80, 2.50, 0.80);
+const vec3 DOOR = vec3(0.6, 0.0, 0.8);     // which way the hatch faces
+const float DOOR_Y = 2.62;
 float rkProfile(float y) {
-  float t = clamp((y - 0.75) / 5.55, 0.0, 1.0);
-  float lower = mix(0.36, 0.60, sin(clamp(t / 0.40, 0.0, 1.0) * 1.5708));
-  float u = clamp((t - 0.40) / 0.60, 0.0, 1.0);
-  return t < 0.40 ? lower : 0.60 * pow(max(1.0 - u * u, 0.0), 0.78);
+  float u = clamp((y - 2.95) / 1.70, 0.0, 1.0);
+  return 0.285 * pow(max(1.0 - pow(u, 1.75), 0.0), 0.80) * mix(0.93, 1.0, smoothstep(0.3, 1.1, y));
 }
 float mapRocket(vec3 p) {
   float r = length(p.xz);
-  float d = max((r - rkProfile(p.y)) * 0.80, max(0.75 - p.y, p.y - 6.30));
-  d = min(d, cone(p, vec3(0.0, 6.2, 0.0), vec3(0.0, 6.95, 0.0), 0.035, 0.012));   // spike
-  float bell = max(abs(r - mix(0.33, 0.20, smoothstep(0.32, 0.80, p.y))) - 0.018, max(0.32 - p.y, p.y - 0.80));
+  float d = max((r - rkProfile(p.y)) * 0.86, max(0.34 - p.y, p.y - 4.65));
+  d = min(d, cone(p, vec3(0.0, 4.55, 0.0), vec3(0.0, 4.90, 0.0), 0.014, 0.005));
+  float bell = max(abs(r - mix(0.200, 0.110, smoothstep(0.02, 0.36, p.y))) - 0.012, max(0.02 - p.y, p.y - 0.38));
   d = min(d, bell * 0.85);
-  // three swept fins, each standing on a foot
-  float an = 6.2831853 / 3.0;
-  float a = atan(p.z, p.x) + 0.5;
-  vec2 pr = rot(0.5 - round(a / an) * an) * p.xz;
-  vec3 f = vec3(pr.x, p.y, pr.y);
-  float lead = dot(f.xy - vec2(0.52, 2.35), normalize(vec2(1.75, 0.80)));      // leading edge
-  float trail = dot(f.xy - vec2(0.40, 0.95), normalize(vec2(-0.40, -0.62)));   // trailing edge
-  float fin = max(max(lead, trail), max(abs(f.z) - 0.028, max(0.25 - f.x, f.x - 1.16)));
-  d = min(d, fin * 0.95);
-  d = min(d, cone(f, vec3(1.14, 0.06, 0.0), vec3(1.10, 1.02, 0.0), 0.050, 0.030));
-  d = min(d, sdBox(f - vec3(1.14, 0.03, 0.0), vec3(0.10, 0.025, 0.10)) - 0.01);
+  // four swept fins
+  vec2 q = rot(0.7854) * p.xz;
+  q = abs(q); if (q.y > q.x) q = q.yx;
+  float lead = dot(vec2(q.x - 0.26, p.y - 1.42), normalize(vec2(1.05, 0.36)));
+  float trail = dot(vec2(q.x - 0.24, p.y - 0.46), normalize(vec2(-0.45, -0.60)));
+  d = min(d, max(max(lead, trail), max(q.y - 0.012, max(0.2 - q.x, q.x - 0.60))) * 0.95);
+  // a sill below the hatch
+  float along = dot(p, DOOR);
+  float side = length(p - DOOR * along - vec3(0.0, p.y, 0.0));
+  d = min(d, max(max(side - 0.13, abs(p.y - DOOR_Y + 0.21) - 0.014), max(0.1 - along, along - 0.52)));
+  return d;
+}
+
+/* ---------- the traveller ---------- */
+// In metres; the scene's unit is about 2.9 of them. Seen from behind, looking up.
+const float MAN = 0.345;
+const vec3 MAN_C = vec3(0.05, 0.93, 0.0), MAN_B = vec3(0.62, 0.98, 0.48);
+float mapMan(vec3 p) {
+  float sw = 0.02 * sin(uTime * 1.1) + 0.012 * sin(uTime * 2.7);
+  float d = cone(p, vec3(-0.11, 0.05, 0.02), vec3(-0.09, 0.80, 0.0), 0.062, 0.085);
+  d = min(d, cone(p, vec3(0.12, 0.05, -0.06), vec3(0.09, 0.80, 0.0), 0.062, 0.085));
+  d = min(d, sdBox(p - vec3(-0.11, 0.04, -0.05), vec3(0.045, 0.03, 0.11)) - 0.02);
+  d = min(d, sdBox(p - vec3(0.12, 0.04, -0.13), vec3(0.045, 0.03, 0.11)) - 0.02);
+  // a long coat, its hem moving a little in the wind
+  vec3 c = p; c.x -= sw * smoothstep(1.0, 0.4, p.y) * 2.0; c.z -= (0.05 + sw) * smoothstep(1.0, 0.4, p.y);
+  c.z *= 1.35;
+  float coat = max(length(c.xz) - mix(0.27, 0.175, smoothstep(0.45, 1.05, p.y)) - 0.045 * smoothstep(1.05, 1.36, p.y), max(0.47 - p.y, p.y - 1.40)) * 0.75;
+  d = smin(d, coat, 0.06);
+  d = smin(d, cone(vec3(abs(p.x), p.yz), vec3(0.0, 1.42, 0.0), vec3(0.19, 1.37, 0.0), 0.085, 0.07), 0.08);
+  d = smin(d, cone(p, vec3(-0.21, 1.36, 0.0), vec3(-0.27, 0.86, -0.03), 0.066, 0.045), 0.03);
+  d = smin(d, cone(p, vec3(0.21, 1.36, 0.0), vec3(0.31, 0.80, 0.02), 0.066, 0.045), 0.03);
+  d = smin(d, cone(p, vec3(0.0, 1.42, 0.0), vec3(0.0, 1.56, 0.0), 0.055, 0.05), 0.05);
+  d = smin(d, sdEll(p - vec3(0.0, 1.675, 0.015), vec3(0.088, 0.118, 0.105)), 0.02);
+  // the suitcase
+  d = min(d, sdBox(p - vec3(0.34, 0.52, 0.02), vec3(0.055, 0.165, 0.235)) - 0.02);
+  d = min(d, max(abs(length((p - vec3(0.34, 0.70, 0.02)).yz) - 0.065) - 0.012, abs(p.x - 0.34) - 0.014));
   return d;
 }
 
 /* ---------- tracing ---------- */
-struct Hit { float t; float id; int k; };   // id: 0 none, 1.x elephant, 2 rocket, 3 slab, 9 water
+vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+vec4 qinv(vec4 q) { return vec4(-q.xyz, q.w); }
+
+struct Hit { float t; float id; int k; };   // id: 0 none, 1.x elephant, 2 rocket, 3 tread, 4 traveller, 9 water
 
 Hit trace(vec3 ro, vec3 rd) {
   Hit h = Hit(1e9, 0.0, 0);
   if (rd.y < 0.0) h = Hit(-ro.y / rd.y, 9.0, 0);
-  for (int i = ZERO; i < NSTONE; i++) {
-    vec3 oc = ro - uStone[i].xyz;
-    float b = dot(oc, rd);
-    if (dot(oc, oc) - b * b > uStone[i].w * uStone[i].w) continue;
-    vec2 s = boxSpan(uStoneR[i] * oc, uStoneR[i] * rd, vec3(0.0), uStoneB[i]);
+  vec3 oc = ro - uStairs.xyz;
+  float b = dot(oc, rd);
+  if (dot(oc, oc) - b * b < uStairs.w * uStairs.w) for (int i = ZERO; i < NSTEP; i++) {
+    oc = ro - uStep[i].xyz;
+    b = dot(oc, rd);
+    if (dot(oc, oc) - b * b > TREAD_R * TREAD_R) continue;
+    vec4 q = qinv(uStepQ[i]);
+    vec2 s = boxSpan(qrot(q, oc), qrot(q, rd), vec3(0.0), TREAD);
     if (s.x < s.y && s.x > 0.0 && s.x < h.t) h = Hit(s.x, 3.0, i);
   }
-  // march only inside each creature's own box
-  vec3 lo = toEle(ro), ld = eleDir(rd);
-  vec2 s = boxSpan(lo, ld, ELE_C, ELE_B);
+  // march only inside each one's own box
+  vec2 s = boxSpan(ro, rd, ELE_C, ELE_B);
   if (s.x < s.y && s.y > 0.0) {
     float t = max(s.x, 0.02), te = min(s.y, h.t);
-    for (int i = ZERO; i < 110; i++) {
+    for (int i = ZERO; i < 120; i++) {
       if (t > te) break;
-      vec2 m = mapEle(lo + ld * t);
-      if (m.x < 0.35 * gPx * t) { h = Hit(t, m.y, 0); break; }
+      vec2 m = mapEle(ro + rd * t);
+      if (m.x < 0.3 * gPx * t) { h = Hit(t, m.y, 0); break; }
       t += m.x * 0.82;
     }
   }
-  vec3 ko = (ro - uRocket) / RK;
+  vec3 ko = ro - uRocket;
   s = boxSpan(ko, rd, RK_C, RK_B);
   if (s.x < s.y && s.y > 0.0) {
-    float t = max(s.x, 0.02), te = min(s.y, h.t / RK);
+    float t = max(s.x, 0.02), te = min(s.y, h.t);
     for (int i = ZERO; i < 80; i++) {
       if (t > te) break;
       float m = mapRocket(ko + rd * t);
-      if (m < 0.35 * gPx * t) { h = Hit(t * RK, 2.0, 0); break; }
+      if (m < 0.3 * gPx * t) { h = Hit(t, 2.0, 0); break; }
       t += m;
+    }
+  }
+  ko = (ro - uMan) / MAN;
+  s = boxSpan(ko, rd, MAN_C, MAN_B);
+  if (s.x < s.y && s.y > 0.0) {
+    float t = max(s.x, 0.02), te = min(s.y, h.t / MAN);
+    for (int i = ZERO; i < 60; i++) {
+      if (t > te) break;
+      float m = mapMan(ko + rd * t);
+      if (m < 0.3 * gPx * t) { h = Hit(t * MAN, 4.0, 0); break; }
+      t += m * 0.9;
     }
   }
   return h;
 }
 
-// Soft shadow toward the light (or toward the corona). Slabs are sampled around the
-// closest approach; elephant and rocket are marched inside their boxes.
+// Soft shadow toward the light (or toward the corona). Treads and the traveller are
+// sampled around the closest approach; elephant and rocket are marched in their boxes.
 float shadow(vec3 ro, vec3 rd, float maxt, float k, bool self) {
   float res = 1.0;
-  for (int i = ZERO; i < NSTONE; i++) {
-    vec3 oc = uStone[i].xyz - ro;
-    float b = dot(oc, rd), R = uStone[i].w;
-    if (b < 0.0 || b - R > maxt) continue;
+  vec3 oc = uStairs.xyz - ro;
+  float b = dot(oc, rd);
+  if (dot(oc, oc) - b * b < uStairs.w * uStairs.w) for (int i = ZERO; i < NSTEP; i++) {
+    oc = uStep[i].xyz - ro;
+    b = dot(oc, rd);
+    if (b < 0.0 || b - TREAD_R > maxt) continue;
     float m = length(oc - rd * b);
-    if (m > R + b / k) continue;
-    vec3 lo = uStoneR[i] * -oc, ld = uStoneR[i] * rd;
-    for (int j = 0; j < 7; j++) {
-      float t = b + (float(j) - 3.0) * R * 0.3;
+    if (m > TREAD_R + b / k) continue;
+    vec4 q = qinv(uStepQ[i]);
+    vec3 lo = qrot(q, -oc), ld = qrot(q, rd);
+    for (int j = 0; j < 5; j++) {
+      float t = b + (float(j) - 2.0) * 0.2;
       if (t < 0.03 || t > maxt) continue;
-      res = min(res, 0.5 + 0.5 * k * sdBox(lo + ld * t, uStoneB[i]) / t);
+      res = min(res, 0.5 + 0.5 * k * sdBox(lo + ld * t, TREAD) / t);
     }
   }
-  vec3 lo = toEle(ro), ld = eleDir(rd);
-  vec2 s = boxSpan(lo, ld, ELE_C, ELE_B);
+  oc = uMan + vec3(0.0, 0.33, 0.0) - ro;
+  b = dot(oc, rd);
+  if (b > 0.0 && b < maxt) res = min(res, 0.5 + 0.5 * k * cone(rd * b - oc, vec3(0.0, -0.33, 0.0), vec3(0.0, 0.26, 0.0), 0.085, 0.04) / b);
+  vec2 s = boxSpan(ro, rd, ELE_C, ELE_B);
   if (s.x < s.y && s.y > 0.0) {
     float t = max(s.x, self ? 0.05 : 0.02), te = min(s.y, maxt);
     for (int i = ZERO; i < 48; i++) {
       if (t > te || res < 0.01) break;
-      float m = mapEle(lo + ld * t).x;
+      float m = mapEle(ro + rd * t).x;
       res = min(res, 0.5 + 0.5 * k * m / t);
       t += clamp(m * 0.9, 0.025, 0.6);
     }
   }
-  vec3 ko = (ro - uRocket) / RK;
+  vec3 ko = ro - uRocket;
   s = boxSpan(ko, rd, RK_C, RK_B);
   if (s.x < s.y && s.y > 0.0) {
-    float t = max(s.x, 0.04), te = min(s.y, maxt / RK);
+    float t = max(s.x, 0.04), te = min(s.y, maxt);
     for (int i = ZERO; i < 24; i++) {
       if (t > te || res < 0.01) break;
       float m = mapRocket(ko + rd * t);
       res = min(res, 0.5 + 0.5 * k * m / t);
-      t += clamp(m, 0.04, 0.6);
+      t += clamp(m, 0.03, 0.4);
     }
   }
   res = clamp(res, 0.0, 1.0);
   return res * res * (3.0 - 2.0 * res);
+}
+
+// How much of a ray is lost in the mist: a low bank, thicker in places, and thin air.
+float mist(vec3 ro, vec3 rd, float t) {
+  const float H = 0.85;
+  float k = rd.y / H, tm = min(t, 220.0);
+  float low = exp(-max(ro.y, 0.0) / H) * (abs(k) < 1e-4 ? tm : (1.0 - exp(-tm * k)) / k);
+  vec2 q = (ro + rd * min(tm, 34.0)).xz;
+  float bank = 0.35 + 1.5 * smoothstep(0.25, 0.8, vnoise(q * vec2(0.16, 0.30) + vec2(uTime * 0.05, 0.0)) * 0.65 + 0.35 * vnoise(q * vec2(0.5, 0.9) + vec2(uTime * 0.09, 3.0)));
+  return 1.0 - exp(-(low * 0.0085 * bank * smoothstep(10.0, 42.0, tm) + min(t, 60.0) * (0.0004 + 0.0013 * exp(-max(rd.y, 0.0) * 9.0))));
 }
 
 /* ---------- light ---------- */
@@ -748,7 +835,7 @@ vec3 orbTone(float b) {   // ember in the falloff, amber in the body, white-gold
   c = mix(c, vec3(1.0, 0.90, 0.76), smoothstep(0.4, 0.95, x));
   return c * (uOrbCol / vec3(1.0, 0.8, 0.58));
 }
-float orbAtt(float d) { return uOrbI * 2.3 / (0.35 + d * d * 0.42); }
+float orbAtt(float d) { return uOrbI * 2.2 / (0.30 + d * d * 0.60); }
 
 // The sky as a mirror sees it: the bake where it covers the direction, air elsewhere.
 vec3 mirrorSky(vec3 rd, float lod) {
@@ -787,11 +874,16 @@ float ggx(vec3 n, vec3 v, vec3 l, float rough, float f0) {
   return D * V * F * nl;
 }
 
-// Ambient: steel blue from above, the sunset ring from the sides, the mirror below.
+// Ambient: a dim cool sky, the sunset ring from the sides, the mirror below.
 vec3 ambient(vec3 n) {
   float side = 1.0 - abs(n.y);
-  vec3 c = mix(vec3(0.016, 0.015, 0.019), vec3(0.022, 0.032, 0.054), smoothstep(-0.7, 1.0, n.y));
-  return c + vec3(0.026, 0.014, 0.008) * side * side;
+  vec3 c = mix(vec3(0.0075, 0.0070, 0.0075), vec3(0.0095, 0.0125, 0.0190), smoothstep(-0.7, 1.0, n.y));
+  return c + vec3(0.0110, 0.0068, 0.0045) * side * side;
+}
+// The corona is a ring, not a point: light wraps in from every side of the disc.
+vec3 ringDir(vec3 n) {
+  vec3 tg = n - uSun * dot(n, uSun);
+  return normalize(uSun + tg / max(length(tg), 1e-3) * SUN_R * 1.7);
 }
 
 vec3 rayPoint(vec3 ro, vec3 rd, vec3 p) {   // distance to the ray, distance along it
@@ -830,12 +922,15 @@ vec3 lit(vec3 p, vec3 n, vec3 ns, vec3 v, vec3 alb, float rough, float f0, float
   float nl = clamp((dot(n, L) + wrap) / (1.0 + wrap), 0.0, 1.0);
   sh = mix(1.0, sh, smoothstep(-0.05, 0.25, dot(n, L)));
   vec3 col = (alb * nl * 0.42 + ggx(n, v, L, rough, f0)) * orbTone(at) * at * sh;
-  // the corona: a cold edge from behind
-  float cl = max(dot(ns, uSun), 0.0);
-  float csh = (first && cl > 0.0) ? shadow(p + n * 0.03, uSun, 9.0, 20.0, self) : (cl > 0.0 ? 0.7 : 0.0);
-  col += COR_COL * (1.0 + uFlare * 0.6 + uDiamond.w * 2.0) * csh * (alb * cl * 0.80 + ggx(ns, v, uSun, rough, f0) * 0.90);
-  // the rest of the sky, brightest where the twilight ring is, behind us to the left
-  col += alb * vec3(0.074, 0.086, 0.118) * pow(clamp(0.5 + 0.5 * dot(n, vec3(-0.66, 0.50, 0.56)), 0.0, 1.0), 2.5) * ao;
+  // the corona, from behind
+  vec3 K = ringDir(ns);
+  float cl = max(dot(ns, K) + 0.10, 0.0) / 1.10;
+  float fuzz = pow(1.0 - max(dot(ns, v), 0.0), 3.2) * smoothstep(0.0, 0.35, dot(ns, K)) * rough;
+  float csh = (first && cl > 0.0) ? shadow(p + n * 0.03, K, 9.0, 12.0, self) : (cl > 0.0 ? 0.8 : 0.0);
+  // capped: an edge thinner than a pixel must not sparkle as it moves
+  col += COR_COL * (1.0 + uFlare * 0.6 + uDiamond.w) * csh * min(vec3(0.42), alb * cl * 0.85 + ggx(ns, v, K, max(rough, 0.32), f0) * 0.75 + fuzz * 1.1);
+  // the rest of the sky: a little more from over our left shoulder
+  col += alb * vec3(0.020, 0.023, 0.030) * pow(clamp(0.5 + 0.5 * dot(n, vec3(-0.66, 0.50, 0.56)), 0.0, 1.0), 2.5) * ao;
   col += alb * ambient(n) * ao;
   // the flame of the rocket
   if (uFire > 0.001) {
@@ -847,7 +942,7 @@ vec3 lit(vec3 p, vec3 n, vec3 ns, vec3 v, vec3 alb, float rough, float f0, float
 }
 
 vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
-  vec3 p = toEle(pw);
+  vec3 p = pw;
   float foot = gPx * t;
   float eps = max(0.0025, foot * 0.7);
   vec3 g = vec3(0.0);
@@ -858,7 +953,7 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
   vec3 n0 = normalize(g), n = n0;
   mapEle(p);
   float ring = gRing, ear = gEar;
-  vec3 v = -eleDir(rd);
+  vec3 v = -rd;
 
   float ao = 1.0;
   if (first) {
@@ -873,7 +968,22 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
 
   vec3 alb;
   float rough = 0.55, f0 = 0.035, wrap = 0.12;
-  if (id > 1.3) {
+  if (id > 1.7) {
+    alb = mix(vec3(0.17, 0.105, 0.050), vec3(0.26, 0.17, 0.085), vnoise3(p * vec3(30.0, 60.0, 5.0)));
+    rough = 0.35; f0 = 0.20; wrap = 0.0;
+  } else if (id > 1.5) {
+    // deep red, a gold border and a scatter of small gold diamonds
+    vec3 b = p - bodyC();
+    float e = min(0.70 - abs(b.x - 0.05), b.y + 0.40);
+    float aa = foot * 0.8 + 0.004;
+    float gold = smoothstep(aa, -aa, abs(e - 0.075) - 0.022) + smoothstep(aa, -aa, abs(e - 0.135) - 0.006);
+    vec2 g = vec2(b.x * 7.0, (b.y + 0.25 * abs(b.z)) * 7.0);
+    vec2 c = abs(fract(g + vec2(0.0, 0.5 * mod(floor(g.x), 2.0))) - 0.5);
+    gold += smoothstep(0.16 + aa * 7.0, 0.16 - aa * 7.0, c.x + c.y) * smoothstep(0.16, 0.20, e);
+    float weave = 0.75 + 0.5 * vnoise3(p * vec3(60.0, 24.0, 60.0));
+    alb = mix(vec3(0.200, 0.020, 0.018) * weave, vec3(0.62, 0.40, 0.14), min(gold, 1.0));
+    rough = mix(0.8, 0.35, min(gold, 1.0)); f0 = mix(0.03, 0.4, min(gold, 1.0));
+  } else if (id > 1.3) {
     alb = vec3(0.012, 0.008, 0.006); rough = 0.08; f0 = 0.04; wrap = 0.0;
   } else if (id > 1.1) {
     vec3 q = toHead(p);
@@ -900,18 +1010,17 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
     if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));
 
     float mott = vnoise3(sp * 1.7) * 0.6 + vnoise3(sp * 5.3) * 0.4;
-    alb = mix(vec3(0.240, 0.222, 0.216), vec3(0.420, 0.385, 0.360), mott);
+    alb = mix(vec3(0.140, 0.134, 0.136), vec3(0.265, 0.250, 0.244), mott);
     alb = mix(alb, vec3(0.42, 0.34, 0.305), 0.16 * ear * smoothstep(0.35, 0.75, vnoise3(sp * 6.0)));   // depigmented freckling
-    float cav = smoothstep(-0.018, 0.004, h0);
-    alb *= mix(0.42, 1.0, cav);
+    float cav = smoothstep(-0.020, 0.006, h0);
+    alb *= mix(0.55, 1.0, cav);
     ao *= mix(0.6, 1.0, cav);
     // salt dried on the shins
     float salt = smoothstep(1.5, 0.05, p.y + 0.9 * (vnoise3(p * vec3(9.0, 5.0, 9.0)) - 0.5));
     alb = mix(alb, vec3(0.62, 0.61, 0.60), 0.62 * salt * mix(0.35, 1.0, cav));
   }
 
-  vec3 nw = n; nw.xz = nw.xz * rot(uEleTurn);
-  vec3 nr = normalize(mix(n0, n, 0.18)); nr.xz = nr.xz * rot(uEleTurn);
+  vec3 nw = n, nr = normalize(mix(n0, n, 0.18));
   vec3 col = lit(pw, nw, nr, -rd, alb, rough, f0, ao, first, wrap, true);
   if (ear > 0.5 && id < 1.1) {
     // thin enough for light to come through
@@ -920,89 +1029,94 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
     col += vec3(0.42, 0.16, 0.09) * orbTone(1.0) * orbAtt(dl) * thru * 0.02;
     col += vec3(0.30, 0.085, 0.05) * max(dot(-nw, uSun), 0.0) * 0.007;
   }
-  if (id > 1.3) col += mirrorSky(reflect(rd, nw), 4.0) * 0.5;
+  if (id > 1.3 && id < 1.5) col += mirrorSky(reflect(rd, nw), 4.0) * 0.5;
   if (id > 1.1 && id < 1.3) col += mirrorSky(reflect(rd, nw), 5.0) * (0.04 + 0.5 * pow5(1.0 - max(dot(nw, -rd), 0.0))) * ao;
   return col;
 }
 
 vec3 shadeRocket(vec3 pw, vec3 rd, float t, bool first) {
-  vec3 p = (pw - uRocket) / RK;
-  float eps = max(0.003, gPx * t * 0.5);
+  vec3 p = pw - uRocket;
+  float eps = max(0.002, gPx * t * 0.5);
   vec3 n = vec3(0.0);
   for (int i = ZERO; i < 4; i++) {
     vec3 e = 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
     n += e * mapRocket(p + e * eps);
   }
   n = normalize(n);
-  float r = length(p.xz), a = atan(p.z, p.x), fw = gPx * t / RK;
-  bool fin = r > rkProfile(p.y) + 0.03 && p.y < 2.6;
-  // paint: bone white with a black roll pattern, bare metal at the tip and the bell
-  vec3 alb = vec3(0.66, 0.65, 0.62);
-  float rough = 0.34, f0 = 0.05, metal = 0.0;
-  float quad = sin(a * 2.0 + 0.6);
-  float e = 0.02 + fw * 3.0;
-  float band = smoothstep(2.35 - fw, 2.35 + fw, p.y) * smoothstep(3.35 + fw, 3.35 - fw, p.y);
-  float dark = band * smoothstep(-e, e, quad);
-  dark = max(dark, smoothstep(4.72 - fw, 4.72 + fw, p.y) * smoothstep(4.86 + fw, 4.86 - fw, p.y));
-  if (fin) dark = sin(a * 1.5 + 0.3) > 0.4 ? 1.0 : 0.0;
-  if (p.y > 5.55 || (p.y < 0.80 && r < 0.4)) { metal = 1.0; dark = 0.0; }
-  alb = mix(alb, vec3(0.022, 0.022, 0.025), dark);
-  if (metal > 0.5) { alb = vec3(0.10); rough = 0.25; f0 = 0.55; }
-  // panel seams
-  float seam = min(abs(fract(p.y * 1.25 + 0.1) - 0.5) / 1.25, 1.0);
-  float sw = max(0.006, fw * 0.7);
-  if (!fin) alb *= 1.0 - 0.55 * smoothstep(sw * 1.6, sw * 0.4, seam) * min(1.0, 0.008 / sw);
-  alb *= 0.86 + 0.2 * vnoise(vec2(a * 9.0, p.y * 0.8));   // streaks of weather
-  float ao = 0.45 + 0.55 * smoothstep(0.0, 2.0, p.y);
-  vec3 col = lit(pw, n, n, -rd, alb, rough, f0, ao, first, 0.0, true);
-  // two work lamps on the salt, aimed up the hull
+  float r = length(p.xz), a = atan(p.z, p.x), fw = gPx * t;
+  bool fin = r > rkProfile(p.y) + 0.015;
+  // white enamel gone a little chalky, a dark interstage, bare metal at the ends
+  vec3 alb = vec3(0.70, 0.69, 0.665);
+  float rough = 0.42, f0 = 0.045;
+  float dark = smoothstep(1.86 - fw, 1.86 + fw, p.y) * smoothstep(2.02 + fw, 2.02 - fw, p.y);
+  dark = max(dark, smoothstep(3.10 - fw, 3.10 + fw, p.y) * smoothstep(3.135 + fw, 3.135 - fw, p.y));
+  alb = mix(alb, vec3(0.030), dark);
+  if (p.y > 4.34 || p.y < 0.35) { alb = vec3(0.13, 0.12, 0.11); rough = 0.28; f0 = 0.55; }
+  // plate seams, a stringer pattern, soot and streaks
+  float sw = max(0.0035, fw * 0.6);
+  float seam = min(abs(fract(p.y * 2.4) - 0.5) / 2.4, abs(fract(a * 1.2732) - 0.5) / 1.2732 * r);
+  if (!fin) alb *= 1.0 - 0.5 * smoothstep(sw * 1.6, sw * 0.4, seam) * min(1.0, 0.0045 / sw);
+  alb *= 0.74 + 0.36 * vnoise(vec2(a * 7.0, p.y * 0.9)) * (0.7 + 0.6 * vnoise(vec2(a * 31.0, p.y * 2.0)));
+  alb *= mix(0.45, 1.0, smoothstep(0.2, 1.3, p.y + 0.4 * vnoise(vec2(a * 6.0, 1.0))));
+  vec3 col = lit(pw, n, n, -rd, alb, rough, f0, 0.75, first, 0.0, true);
+  // two lamps on the platform, aimed up the hull
   for (int i = 0; i < 2; i++) {
-    vec3 L = vec3(i == 0 ? 2.6 : -1.5, 0.12 - uRocket.y / RK, i == 0 ? 2.1 : 2.7) - p;
+    vec3 L = vec3(i == 0 ? 0.50 : -0.52, 0.05 + uDeck - uRocket.y, i == 0 ? 0.42 : 0.40) - p;
     float d2 = dot(L, L); L *= inversesqrt(d2);
-    vec3 lc = i == 0 ? vec3(1.0, 0.66, 0.36) : vec3(0.55, 0.72, 1.0) * 0.6;
-    col += lc * (alb * max(dot(n, L), 0.0) + ggx(n, -rd, L, rough, f0)) * 2.4 / (1.0 + 0.30 * d2);
+    col += vec3(1.0, 0.64, 0.34) * (alb * max(dot(n, L), 0.0) + ggx(n, -rd, L, rough, f0)) * 0.62 / (0.10 + d2);
   }
-  vec3 R = reflect(rd, n);
   float fre = f0 + (1.0 - f0) * pow5(1.0 - max(dot(n, -rd), 0.0));
-  col += mirrorSky(R, 4.0) * fre * (metal > 0.5 ? 1.0 : 0.5) * ao;
-  // the porthole, lit from inside
-  vec3 pc = vec3(0.30, 4.12, 0.0);
-  vec3 pd = normalize(vec3(0.42, 0.0, 1.0));
-  vec3 q = p - vec3(0.0, 4.12, 0.0);
-  if (dot(q, pd) > 0.0) {
-    float d = length(q - pd * dot(q, pd));
-    col = mix(col, vec3(0.12) * (0.3 + fre) , smoothstep(0.185 + fw, 0.185 - fw, d));
-    col = mix(col, vec3(1.0, 0.62, 0.27) * (2.6 - 1.2 * smoothstep(0.0, 0.14, d + 0.5 * q.y)), smoothstep(0.135 + fw, 0.135 - fw, d));
+  col += mirrorSky(reflect(rd, n), 5.0) * fre * 0.6;
+  // the hatch stands open, and it is warm inside
+  float along = dot(p, DOOR);
+  if (along > 0.0 && !fin) {
+    vec2 q = vec2(length(p - DOOR * along - vec3(0.0, p.y, 0.0)), p.y - DOOR_Y);
+    float dd = length(max(abs(q) - vec2(0.045, 0.115), 0.0)) - 0.040;
+    col = mix(col, vec3(0.05, 0.04, 0.03), smoothstep(fw, -fw, dd - 0.018));
+    col = mix(col, vec3(1.0, 0.60, 0.26) * mix(1.5, 3.4, smoothstep(-0.12, 0.14, q.y)), smoothstep(fw, -fw, dd));
+    // and a round window above it
+    float w = length(vec2(q.x, p.y - 3.02)) - 0.040;
+    col = mix(col, vec3(1.0, 0.66, 0.32) * 1.7, smoothstep(fw, -fw, w));
   }
   return col;
 }
+// light spilling from the hatch onto the last steps
+vec3 doorLight(vec3 p, vec3 n) {
+  vec3 L = uRocket + vec3(0.0, DOOR_Y, 0.0) + DOOR * 0.34 - p;
+  float d2 = dot(L, L);
+  return vec3(1.0, 0.60, 0.28) * max(dot(n, L * inversesqrt(d2)), 0.0) * 0.30 / (0.10 + d2) * smoothstep(-0.3, 0.4, dot(-L, DOOR));
+}
 
-// Polished stone. Most are black marble shot with pale veins; some are white.
-vec3 shadeSlab(vec3 pw, vec3 rd, float t, int k, bool first) {
-  vec3 lp = uStoneR[k] * (pw - uStone[k].xyz), b = uStoneB[k];
-  const float bev = 0.016;
-  vec3 ln = sign(lp) * max(abs(lp) - (b - bev), 0.0);
-  vec3 n = normalize(ln) * uStoneR[k];
-  bool pale = k % 4 == 0;
-  vec3 q = lp * 2.6 + float(k) * 5.7;
-  vec3 wq = q + 1.1 * vec3(vnoise3(q * 1.3), vnoise3(q * 1.3 + 9.0), vnoise3(q * 1.3 + 17.0));
-  vec3 fq = wq + 0.10 * (vnoise3(q * 9.0) - 0.5);
-  // two sets of fractures, wandering but never closing into loops
-  float v1 = abs(sin(dot(fq, vec3(0.9, 1.55, 0.7)) + 0.4)) * (0.55 + 1.3 * vnoise3(q * 2.1 + 5.0));
-  float v2 = abs(sin(dot(fq, vec3(-2.3, 2.9, 1.1)) + 1.9)) * (0.4 + 2.6 * vnoise3(q * 1.7 + 8.0));
-  float w = 1.5 * gPx * t;
-  float vein = smoothstep(0.035 + w, 0.0, v1) + 0.45 * smoothstep(0.045 + 2.0 * w, 0.0, v2);
-  float cloud = vnoise3(wq * 1.1 + 6.0);
-  vec3 alb = pale ? mix(vec3(0.66, 0.64, 0.61), vec3(0.25, 0.25, 0.27), min(1.0, vein * 0.8 + 0.35 * cloud * cloud))
-                  : mix(vec3(0.012, 0.013, 0.016) * (0.6 + 1.2 * cloud), vec3(0.50, 0.44, 0.36), min(1.0, vein) * 0.75);
-  // the faces are honed at the rim, so the bevel draws a line of light
-  float edge = smoothstep(0.0, 0.35, length(ln) - bev * 0.99);
-  vec3 col = lit(pw, n, n, -rd, alb, pale ? 0.30 : 0.16, 0.05, 0.75 + 0.25 * n.y, first, 0.0, false);
-  float fre = 0.05 + 0.95 * pow5(1.0 - max(dot(n, -rd), 0.0));
-  vec3 R = reflect(rd, n);
-  col += mirrorSky(R, pale ? 4.0 : 0.0) * max(fre, pale ? 0.05 : 0.34);
-  col += orbGlow(pw, R, 1e3) * fre * 0.5;
-  return col;
+// Worn limestone, a hand's breadth thick.
+vec3 shadeTread(vec3 pw, vec3 rd, float t, int k, bool first) {
+  vec4 q = uStepQ[k];
+  vec3 lp = qrot(qinv(q), pw - uStep[k].xyz);
+  const float bev = 0.010;
+  vec3 ln = sign(lp) * max(abs(lp) - (TREAD - bev), 0.0);
+  float fw = gPx * t;
+  vec3 m = lp * 7.0 + float(k) * 5.7;
+  float cloud = vnoise3(m * 0.6), pit = vnoise3(m * vec3(5.0, 9.0, 5.0));
+  vec3 n = qrot(q, normalize(ln + 0.0022 * (vec3(vnoise3(m * 6.0), vnoise3(m * 6.0 + 9.0), vnoise3(m * 6.0 + 17.0)) - 0.5) / (1.0 + fw * 60.0)));
+  vec3 alb = mix(vec3(0.46, 0.45, 0.43), vec3(0.64, 0.625, 0.60), cloud) * (0.80 + 0.35 * pit);
+  // the strata show on the edges
+  if (abs(ln.y) < 0.004) alb *= 0.72 + 0.45 * vnoise(vec2(lp.y * 160.0, float(k)));
+  vec3 col = lit(pw, n, n, -rd, alb, 0.55, 0.04, 0.8, first, 0.0, false);
+  return col + alb * doorLight(pw, n);
+}
+
+vec3 shadeMan(vec3 pw, vec3 rd, float t, bool first) {
+  vec3 p = (pw - uMan) / MAN;
+  float eps = max(0.006, gPx * t / MAN * 0.5);
+  vec3 n = vec3(0.0);
+  for (int i = ZERO; i < 4; i++) {
+    vec3 e = 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
+    n += e * mapMan(p + e * eps);
+  }
+  n = normalize(n);
+  vec3 alb = vec3(0.050, 0.047, 0.046);                         // a dark wool coat
+  if (p.y > 1.56) alb = p.y > 1.69 || p.z > 0.02 ? vec3(0.055, 0.035, 0.022) : vec3(0.42, 0.26, 0.19);
+  if (p.x > 0.262 && p.y < 0.78) alb = vec3(0.23, 0.105, 0.045);    // leather
+  return lit(pw, n, n, -rd, alb, 0.7, 0.035, 0.6 + 0.4 * n.y, first, 0.1, false);
 }
 
 /* ---------- the salt flat ---------- */
@@ -1040,7 +1154,7 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
   // wind: still water with a few ruffled lanes
   float lane = smoothstep(0.42, 0.72, vnoise(x * vec2(0.09, 0.26) + vec2(uTime * 0.02, 0.0)));
   vec2 g = vec2(0.0);
-  float am = 0.0048 + 0.016 * lane, fr = 2.1;
+  float am = 0.0026 + 0.0095 * lane, fr = 1.7;
   float lost = 0.0;
   for (int i = ZERO; i < 4; i++) {
     float keep = 1.0 / (1.0 + sq(fz * fr * 0.9));
@@ -1070,14 +1184,14 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
   }
 
   // the salt: polygons a metre or two across, their raised rims breaking the surface
-  float dry = smoothstep(0.40, 0.66, fbm(x * 0.085 + vec2(5.2, 1.4)));
+  float dry = smoothstep(0.44, 0.66, fbm(x * 0.12 + vec2(3.1, 7.7)));
   float rim = 0.0, crust = 0.0, grain = 0.5;
   vec2 rg = vec2(0.0);
-  float far = smoothstep(38.0, 16.0, t);
+  float far = smoothstep(30.0, 9.0, t);
   if (far > 0.0) {
     vec2 wx = x + 0.16 * (vec2(vnoise(x * 1.7), vnoise(x * 1.7 + 31.0)) - 0.5) + 0.035 * (vec2(vnoise(x * 9.0), vnoise(x * 9.0 + 17.0)) - 0.5);
-    vec4 pl = polygons(wx * 0.80);
-    float d = pl.x / 0.80;
+    vec4 pl = polygons(wx * 1.15);
+    float d = pl.x / 1.15;
     float crumb = vnoise(x * 17.0 + 3.0) + 0.6 * vnoise(rot(0.7) * x * 41.0);
     float wdt = (0.010 + 0.026 * dry) * (0.25 + 1.0 * vnoise(x * 2.3 + 7.0) + 0.75 * crumb);
     float fw = mix(fx, fz, 0.55);
@@ -1093,16 +1207,17 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
        + (g1.yz * rot(0.4)) * 0.42 * gk + (g2.yz * rot(1.1)) * 0.34 * gk2;
     grain = 0.5 + (g1.x - 0.5) * gk + (g2.x - 0.5) * 0.8 * gk2;
   }
-  float salt = clamp(max(rim, crust), 0.0, 1.0);
+  float bedSalt = clamp(max(rim, crust), 0.0, 1.0);
+  float salt = bedSalt * 0.10;     // nearly all of it lies under the film
 
   vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
   R = reflect(rd, n);
   R.y = abs(R.y) + 1e-4;
   float c1 = clamp(1.0 - dot(n, -rd), 0.0, 1.0);
   // physically 2% head-on; the exponent is eased a little so the mirror holds in the foreground
-  float fre = 0.075 + 0.925 * pow(c1, 3.7);
+  float fre = 0.10 + 0.90 * pow(c1, 2.9);
   refl = fre * (1.0 - 0.93 * salt);
-  blur = sqrt(lost) + 0.0;
+  blur = sqrt(lost);
 
   vec3 L = uOrb - p;
   float dl = length(L);
@@ -1111,18 +1226,17 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
   float sh = at > 0.006 ? shadow(p + vec3(0.0, 0.004, 0.0), L, dl - 0.05, 12.0, false) : 1.0;
   // contact: the sky is hidden right under feet
   float ao = 1.0;
-  vec3 lo = toEle(p);
-  if (abs(lo.x - ELE_C.x) < 2.6 && abs(lo.z) < 1.4) ao = clamp(0.35 + 2.2 * mapEle(lo + vec3(0.0, 0.05, 0.0)).x, 0.0, 1.0);
+  if (abs(p.x - ELE_C.x) < 2.6 && abs(p.z) < 1.4) ao = clamp(0.35 + 2.2 * mapEle(p + vec3(0.0, 0.05, 0.0)).x, 0.0, 1.0);
   vec3 ns = normalize(vec3(-rg.x, 1.0, -rg.y) + vec3(-g.x, 0.0, -g.y));
   // under the film the bed is grey salt; where it is dry, white
-  vec3 bed = mix(vec3(0.070, 0.074, 0.080), vec3(0.055, 0.060, 0.070), vnoise(x * 0.7)) * (0.8 + 0.4 * vnoise(x * 5.0));
-  vec3 alb = mix(bed, vec3(0.60, 0.60, 0.61) * (0.35 + 1.1 * grain) * mix(0.66, 1.0, smoothstep(3.0, 11.0, t)), salt);
+  vec3 bed = mix(vec3(0.10, 0.098, 0.095), vec3(0.055, 0.056, 0.060), vnoise(x * 0.7)) * (0.8 + 0.4 * vnoise(x * 5.0)) * (1.0 + 1.6 * bedSalt);
+  vec3 alb = mix(bed, vec3(0.50, 0.49, 0.48) * (0.25 + 1.2 * grain), salt);
   float caustic = 1.0 + clamp(-lap * 26.0, -0.75, 3.0) * (1.0 - salt);
   vec3 nn = mix(vec3(0.0, 1.0, 0.0), ns, salt);
   vec3 col = alb * orbTone(at) * at * sh * 0.42 * caustic * max(dot(nn, L), 0.0);
-  col += alb * vec3(0.024, 0.032, 0.048) * ao;
+  col += alb * vec3(0.0085, 0.0100, 0.0135) * ao;
   // the corona rakes across the rims
-  col += alb * COR_COL * max(dot(ns, uSun) - 0.05, 0.0) * salt * 0.62 * (1.0 + uFlare * 0.6);
+  col += alb * COR_COL * max(dot(ns, uSun) - 0.10, 0.0) * salt * 0.75 * (1.0 + uFlare * 0.6);
   // crystals: a few facets that happen to face a light
   if (salt > 0.05 && t < 20.0) {
     vec2 gx = x * 42.0, cid = floor(gx);
@@ -1141,9 +1255,6 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
     float fl = 0.85 + 0.15 * sin(uTime * 31.0) * sin(uTime * 17.0);
     col += alb * vec3(1.0, 0.5, 0.2) * uFire * fl * 24.0 / (1.0 + 0.35 * d2) * max(LF.y * inversesqrt(d2), 0.0);
   }
-  // spill from the rocket's work lamps
-  vec3 LR = p - vec3(uRocket.x + 0.4, 0.0, uRocket.z + 2.0);
-  col += alb * vec3(1.0, 0.62, 0.34) * 0.9 / (1.0 + dot(LR, LR) * 0.5);
   // shockwave fronts
   for (int i = ZERO; i < 4; i++) {
     if (uShock[i].w <= 0.0) continue;
@@ -1160,24 +1271,26 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
 float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
   float through = 1.0;
   vec3 base = uRocket;
-  vec3 bp = rayPoint(ro, rd, base + vec3(0.0, 7.0 * RK, 0.0));
+  vec3 bp = rayPoint(ro, rd, base + vec3(0.0, 4.92, 0.0));
   float blink = pow(max(sin(uTime * 1.4), 0.0), 18.0);
-  if (bp.y > 0.0 && bp.y < tmax + 0.3) col += vec3(1.0, 0.13, 0.07) * (0.04 + blink) * (2.4 / (1.0 + bp.x * bp.x * 2600.0) + 0.010 / (1.0 + bp.x * bp.x * 12.0));
+  if (bp.y > 0.0 && bp.y < tmax + 0.3) col += vec3(1.0, 0.13, 0.07) * (0.05 + blink) * (3.0 / (1.0 + bp.x * bp.x * 9000.0) + 0.010 / (1.0 + bp.x * bp.x * 30.0));
   for (int i = ZERO; i < 2; i++) {
-    vec3 lp = rayPoint(ro, rd, vec3(base.x, 0.0, base.z) + RK * vec3(i == 0 ? 2.6 : -1.5, 0.12, i == 0 ? 2.1 : 2.7));
-    vec3 lc = i == 0 ? vec3(1.0, 0.70, 0.40) : vec3(0.62, 0.78, 1.0);
-    if (lp.y > 0.0 && lp.y < tmax + 0.4) col += lc * (2.2 / (1.0 + lp.x * lp.x * 1800.0) + 0.006 / (1.0 + lp.x * lp.x * 6.0));
+    vec3 lp = rayPoint(ro, rd, vec3(i == 0 ? 0.50 : -0.52, uDeck + 0.05, i == 0 ? 0.42 : 0.40));
+    if (lp.y > 0.0 && lp.y < tmax + 0.1) col += vec3(1.0, 0.68, 0.38) * (1.6 / (1.0 + lp.x * lp.x * 6000.0) + 0.012 / (1.0 + lp.x * lp.x * 24.0));
   }
+  // light inside the hatch, spilling into the mist
+  vec3 dp = rayPoint(ro, rd, base + vec3(0.0, DOOR_Y, 0.0) + DOOR * 0.36);
+  if (dp.y > 0.0 && dp.y < tmax + 0.4) col += vec3(1.0, 0.56, 0.25) * 0.045 / (1.0 + dp.x * dp.x * 26.0);
   // exhaust: a widening, turbulent jet with shock diamonds
   if (uFire > 0.001) {
-    float len = (3.6 + 4.2 * uFire) * (1.0 + 0.06 * sin(uTime * 23.0) + 0.04 * sin(uTime * 37.0));
-    vec3 A = base + vec3(0.0, 0.34 * RK, 0.0);
+    float len = (1.9 + 2.6 * uFire) * (1.0 + 0.06 * sin(uTime * 23.0) + 0.04 * sin(uTime * 37.0));
+    vec3 A = base + vec3(0.0, 0.05, 0.0);
     vec3 ba = vec3(0.0, -len, 0.0), w0 = ro - A;
     float bb = dot(rd, ba), c = dot(ba, ba), d = dot(rd, w0), e = dot(ba, w0);
     float s = clamp((e - bb * d) / max(c - bb * bb, 1e-5), 0.0, 1.0);
     vec3 ep = rayPoint(ro, rd, A + ba * s);
     float occl = ep.y > 0.0 && ep.y < tmax + 0.3 ? 1.0 : 0.0;
-    float r = mix(0.24, 1.0, pow(s, 0.8)) * (0.75 + 0.25 * uFire);
+    float r = mix(0.15, 0.60, pow(s, 0.8)) * (0.75 + 0.25 * uFire);
     float q = ep.x / r;
     float turb = 0.45 + 0.7 * vnoise(vec2(s * 9.0 - uTime * 14.0, q * 2.0 + floor(uTime * 3.0))) + 0.4 * vnoise(vec2(s * 27.0 - uTime * 31.0, q * 5.0));
     turb = mix(1.0, turb, smoothstep(0.1, 0.6, s));
@@ -1185,28 +1298,21 @@ float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
     float core = 1.0 / (1.0 + q * q * 26.0) * pow(1.0 - s, 3.0);
     float body = 1.0 / (1.0 + q * q * q * q * 3.0) * tail * turb;
     float halo = 1.0 / (1.0 + ep.x * ep.x * 1.2) * (1.0 - s);
-    float dm = pow(0.5 + 0.5 * cos(s * 6.2831853 * 5.0), 10.0) * exp(-s * 2.4) / (1.0 + pow(ep.x / 0.17, 4.0)) * smoothstep(0.03, 0.12, s);
+    float dm = pow(0.5 + 0.5 * cos(s * 6.2831853 * 5.0), 10.0) * exp(-s * 2.4) / (1.0 + pow(ep.x / 0.11, 4.0)) * smoothstep(0.03, 0.12, s);
     vec3 bodyCol = mix(mix(vec3(1.0, 0.74, 0.40), vec3(1.0, 0.42, 0.12), smoothstep(0.1, 0.5, s)), vec3(0.7, 0.12, 0.04), smoothstep(0.5, 1.0, s));
     col += (vec3(0.75, 0.86, 1.0) * core * 4.0 + vec3(1.0, 0.92, 0.72) * dm * 5.0 + bodyCol * body * 0.75 + vec3(1.0, 0.5, 0.2) * halo * 0.02) * uFire * occl;
-    float ground = smoothstep(len + 0.8, len * 0.4, base.y);
-    if (ground > 0.0) for (int k = ZERO; k < 3; k++) {
-      float fk = float(k) - 1.0;
-      vec3 gp = rayPoint(ro, rd, vec3(base.x + fk * (1.1 + 0.3 * sin(uTime * 2.0 + fk)), 0.25 + 0.15 * abs(fk), base.z + 0.3 * fk));
-      if (gp.y < 0.0 || gp.y > tmax + 1.0) continue;
-      float n = 0.7 + 0.6 * vnoise(vec2(gp.x * 3.0 + uTime * 1.5, fk * 4.0));
-      col += vec3(1.0, 0.5, 0.2) * uFire * ground * n * (0.05 / (1.0 + gp.x * gp.x * 1.5) + 0.25 / (1.0 + gp.x * gp.x * 12.0));
-    }
   }
   // the launch trail: older parts wider, drifting, fading
   if (uTrail.w > 0.001 && uTrail.z > 0.2) {
-    vec3 A = vec3(uTrail.x + 0.18 * uTrailAge, 0.0, uTrail.y), B = vec3(uTrail.x, uTrail.z, uTrail.y);
+    float y0 = uDeck + 2.4;
+    vec3 A = vec3(uTrail.x + 0.10 * uTrailAge, y0, uTrail.y), B = vec3(uTrail.x, uTrail.z, uTrail.y);
     vec3 ba = B - A, w0 = ro - A;
     float bb = dot(rd, ba), c = dot(ba, ba), d = dot(rd, w0), e = dot(ba, w0);
     vec3 P = A + ba * clamp((e - bb * d) / max(c - bb * bb, 1e-5), 0.0, 1.0);
     vec3 tp = rayPoint(ro, rd, P);
     if (tp.y > 0.0 && tp.y < tmax + 1.0) {
       float y = P.y;
-      float age = max(uTrailAge - (0.35 + sqrt(y / 1.1)), 0.0);
+      float age = max(uTrailAge - sqrt(max(y - y0, 0.0) / 1.1), 0.0);
       float w = 0.24 + 0.1 * age;
       vec3 hitp = ro + rd * tp.y;
       float side = (hitp.x < P.x ? -1.0 : 1.0) * tp.x / w;
@@ -1215,7 +1321,7 @@ float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
       dens *= exp(-age * 0.1) * uTrail.w / (1.0 + 0.4 * w);
       float nearFlame = exp(-max(uRocket.y - y, 0.0) * 0.9) * uFire;
       // lit from the eclipse side
-      vec3 smoke = vec3(0.055, 0.066, 0.092) * (0.6 + 0.9 * smoothstep(-1.0, 1.2, side + bil)) + vec3(0.9, 0.38, 0.14) * nearFlame + vec3(0.5, 0.2, 0.07) * exp(-y * 1.2) * uFire;
+      vec3 smoke = vec3(0.055, 0.066, 0.092) * (0.6 + 0.9 * smoothstep(-1.0, 1.2, side + bil)) + vec3(0.9, 0.38, 0.14) * nearFlame ;
       float op = clamp(dens * 0.85, 0.0, 0.92);
       col = col * (1.0 - op) + smoke * op;
       through = 1.0 - op;
@@ -1223,6 +1329,9 @@ float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
   }
   return through;
 }
+
+// Where a point that stands still in the world was on screen a frame ago.
+vec2 drift(vec3 p) { return pixelOf((p - uCam) * uView) - pixelOf((p - uPrevCam) * uView); }
 
 void main() {
   gPx = 2.0 / (uRes.y * uFocal);
@@ -1233,6 +1342,7 @@ void main() {
   float t0 = 1e9;
   vec3 rd0 = rd;
   float blur = 0.0, wetT = 0.0;
+  vec2 mv = vec2(0.0);
 
   // one code path for the view ray and its reflection
   for (int b = ZERO; b < 2; b++) {
@@ -1249,12 +1359,14 @@ void main() {
       thr *= refl;
       wetT = h.t;
       cover = 1.0;
+      mv = refl < 0.12 ? drift(p) : vec2(0.0);
       ro = p + vec3(0.0, 0.002, 0.0);
       rd = R;
       continue;
     }
-    if (h.id > 2.5) c = shadeSlab(p, rd, h.t, h.k, first);
-    else if (h.id > 1.5) c = shadeRocket(p, rd, h.t, first);
+    if (h.id > 3.5) c = shadeMan(p, rd, h.t, first);
+    else if (h.id > 2.5) c = shadeTread(p, rd, h.t, h.k, first);
+    else if (h.id > 1.9) c = shadeRocket(p, rd, h.t, first);
     else if (h.id > 0.5) c = shadeElephant(p, rd, h.t, h.id, first);
     else if (!first) {
       // waves too fine to resolve stretch the reflection vertically
@@ -1266,10 +1378,10 @@ void main() {
       }
     }
     if (h.id > 0.5) {
-      if (first) cover = 1.0;
-      float hz = 1.0 - exp(-0.0075 * max(h.t + wetT - 12.0, 0.0));
-      c = mix(c, vec3(0.012, 0.016, 0.026), hz);
+      if (first) { cover = 1.0; mv = drift(p); }
+      else if (thr.x > 0.12) mv = drift(vec3(p.x, -p.y, p.z));
     }
+    if (!first) c = mix(c, mistCol(rd, uSun), mist(ro, rd, h.t));
     col += thr * (c + fx);
     break;
   }
@@ -1279,6 +1391,11 @@ void main() {
     float th = rocketFx(mir, ro, rd, 1e3);
     col = mix(col, col * th, thr.x) + mir * thr;
   }
+  // the air in between. Over open sky it counts as cover, so the set sinks into it too.
+  float f = mist(uCam, rd0, t0);
+  vec3 glow = orbGlow(uCam, rd0, t0);
+  col = mix(col - glow, mistCol(rd0, uSun), f) + glow;
+  if (cover < 0.5) cover = f;
   float th = rocketFx(col, uCam, rd0, t0);
   float T = (1.0 - cover) * th;
 
@@ -1287,6 +1404,7 @@ void main() {
   col = sum >= 0.0 && sum < 1e5 ? max(col, 0.0) : vec3(0.0);
   col /= 1.0 + dot(col, vec3(0.2126, 0.7152, 0.0722));   // compressed so bright samples anti-alias well
   fragColor = vec4(col, 1.0 - T);
+  oMotion = vec4(mv, 0.0, 1.0);
 }`;
 
 /* ------------------------------------------------------------------ *
@@ -1338,16 +1456,28 @@ void main() {
  * ------------------------------------------------------------------ */
 
 // Temporal upsampling: the history lives at display resolution. Each display pixel
-// gathers the jittered render samples around it, clips the history to that
-// neighbourhood, and blends. The camera is fixed, so there is no reprojection and
-// nothing is ever resampled: a still pixel converges to its true value.
+// gathers the jittered render samples around it, follows the surface back to where it
+// was, clips that history to the neighbourhood, and blends. When the camera rests the
+// history is read texel for pixel, so a still image converges to its true value.
 export const TAA_FRAG = HEAD + `
 uniform sampler2D uCur;
+uniform sampler2D uMotion;
 uniform sampler2D uHist;
 uniform vec2 uRes, uOut, uJitter;
 uniform float uReset, uStill;   // uStill > 0: plain average over that many frames
 out vec4 o;
 vec4 toY(vec4 c) { return vec4(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b, c.a); }
+// Catmull-Rom in five taps: moving history without the blur of a bilinear fetch
+vec4 sharp(vec2 p) {
+  vec2 c = floor(p - 0.5) + 0.5, f = p - c;
+  vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f)), w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+  vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f)), w3 = f * f * (-0.5 + 0.5 * f);
+  vec2 w12 = w1 + w2, c12 = (c + w2 / w12) / uOut, c0 = (c - 1.0) / uOut, c3 = (c + 2.0) / uOut;
+  vec4 s = textureLod(uHist, c12, 0.0) * w12.x * w12.y
+         + textureLod(uHist, vec2(c12.x, c0.y), 0.0) * w12.x * w0.y + textureLod(uHist, vec2(c12.x, c3.y), 0.0) * w12.x * w3.y
+         + textureLod(uHist, vec2(c0.x, c12.y), 0.0) * w0.x * w12.y + textureLod(uHist, vec2(c3.x, c12.y), 0.0) * w3.x * w12.y;
+  return max(s / (w12.x * w12.y + w12.x * (w0.y + w3.y) + w12.y * (w0.x + w3.x)), 0.0);
+}
 vec4 fromY(vec4 c) { return vec4(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z, c.a); }
 void main() {
   vec2 pr = gl_FragCoord.xy * uRes / uOut;
@@ -1355,17 +1485,21 @@ void main() {
   ivec2 hi = ivec2(uRes) - 1;
   vec4 sum = vec4(0.0), m1 = vec4(0.0), m2 = vec4(0.0);
   float wsum = 0.0, wmax = 0.0;
+  vec2 mv = vec2(0.0);
   for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {
     ivec2 ip = clamp(base + ivec2(x, y), ivec2(0), hi);
     vec4 c = texelFetch(uCur, ip, 0);
     vec2 d = vec2(ip) + 0.5 + uJitter - pr;
     float w = exp(-2.4 * dot(d, d));
-    sum += c * w; wsum += w; wmax = max(wmax, w);
+    sum += c * w; wsum += w;
+    if (w > wmax) { wmax = w; mv = texelFetch(uMotion, ip, 0).rg; }
     vec4 cy = toY(c); m1 += cy; m2 += cy * cy;
   }
   vec4 cur = sum / max(wsum, 1e-5);
-  vec4 raw = texelFetch(uHist, ivec2(gl_FragCoord.xy), 0);
-  if (uReset > 0.5) { o = cur; return; }
+  vec2 hp = gl_FragCoord.xy - mv;
+  bool moving = dot(mv, mv) > 1e-4;
+  vec4 raw = moving ? sharp(hp) : texelFetch(uHist, ivec2(gl_FragCoord.xy), 0);
+  if (uReset > 0.5 || hp.x < 0.0 || hp.y < 0.0 || hp.x > uOut.x || hp.y > uOut.y) { o = cur; return; }
   if (uStill > 0.5) { o = mix(raw, cur, 1.0 / uStill); return; }
   m1 /= 9.0; m2 /= 9.0;
   vec4 sigma = sqrt(max(m2 - m1 * m1, 0.0));
@@ -1399,6 +1533,30 @@ void main() {
   o = vec4(min(c, 16.0), 1.0);
 }`;
 
+// Shafts: every pixel looks toward the eclipse and sums the light it can see on the
+// way there. What stands in front casts its shadow through the air.
+export const SHAFT_FRAG = HEAD + `
+out vec4 o;
+uniform sampler2D uImg;
+uniform vec2 uDst, uSunAt;   // target size; where the eclipse is (uv)
+uniform float uAspect;
+float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
+void main() {
+  vec2 uv = gl_FragCoord.xy / uDst, d = uSunAt - uv;
+  float j = ign(gl_FragCoord.xy);
+  vec3 s = vec3(0.0);
+  float w = 1.0, ws = 0.0;
+  for (int i = 0; i < 44; i++) {
+    vec3 c = texture(uImg, uv + d * (float(i) + j) / 44.0 * 0.97).rgb;
+    float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+    s += min(c, 1.6) * smoothstep(0.05, 0.6, l) * w;
+    ws += w;
+    w *= 0.985;
+  }
+  float r = length(d * vec2(uAspect, 1.0));
+  o = vec4(s / ws / (1.0 + 2.2 * r * r), 1.0);
+}`;
+
 export const BLOOM_FRAG = HEAD + `
 out vec4 o;
 uniform sampler2D uImg;
@@ -1416,9 +1574,26 @@ void main() {
 export const OUT_FRAG = HEAD + `
 out vec4 o;
 uniform sampler2D uBloom;
-uniform float uFade, uSharp;
+uniform sampler2D uShaft;
+uniform float uFade, uSharp, uExpo;
 ${VIEW}${NOISE}${AIR}${SKY}${COMPOSITE}
-vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+// AgX (Troy Sobotka; polynomial fit by Benjamin Wrensch): highlights lose colour as
+// they near white, the way film does, instead of clipping to neon.
+vec3 agx(vec3 v) {
+  const mat3 A = mat3(0.842479062253094, 0.0423282422610123, 0.0423756549057051,
+                      0.0784335999999992, 0.878468636469772, 0.0784336,
+                      0.0792237451477643, 0.0791661274605434, 0.879142973793104);
+  const mat3 I = mat3(1.19687900512017, -0.0528968517574562, -0.0529716355144438,
+                      -0.0980208811401368, 1.15190312990417, -0.0980434501171241,
+                      -0.0990297440797205, -0.0989611768448433, 1.15107367264116);
+  v = clamp((log2(max(A * v, 1e-10)) + 12.47393) / 16.5, 0.0, 1.0);
+  vec3 x2 = v * v, x4 = x2 * x2;
+  v = 15.5 * x4 * x2 - 40.14 * x4 * v + 31.96 * x4 - 6.868 * x2 * v + 0.4298 * x2 + 0.1191 * v - 0.00232;
+  // a little more density and colour than the neutral base
+  v = pow(max(v, 0.0), vec3(1.55));
+  v = mix(vec3(dot(v, vec3(0.2126, 0.7152, 0.0722))), v, 1.28);
+  return clamp(I * v, 0.0, 1.0);
+}
 void main() {
   ivec2 ip = ivec2(gl_FragCoord.xy);
   vec4 s = texelFetch(uImg, ip, 0);
@@ -1437,23 +1612,20 @@ void main() {
     col += (1.0 - s.a) * skyMoving(rayAt(gl_FragCoord.xy), texelFetch(uSkyA, sp, 0), texelFetch(uSkyB, sp, 0));
   }
   vec2 tc = gl_FragCoord.xy / uOut;
-  col = mix(col, texture(uBloom, tc).rgb, 0.055);
+  vec3 bl = texture(uBloom, tc).rgb;
+  col = mix(col, bl, 0.060) + bl * vec3(0.020, 0.007, 0.002);   // halation: red light scattered in the film base
+  col += texture(uShaft, tc).rgb * vec3(1.0, 0.95, 0.90) * 0.040;
 
   // natural falloff toward the corners, never a black frame
   vec2 q = (tc - 0.5) * vec2(uOut.x / uOut.y, 1.0);
   float f = 1.0 + 0.34 * dot(q, q);
   col /= f * f;
 
-  col = aces(col * 1.75);
-  col = pow(col, vec3(1.0 / 2.2));
-  // a touch of contrast; cool shadows, warm highlights
-  col = mix(col, col * col * (3.0 - 2.0 * col), 0.22);
+  col = agx(col * 3.9 * uExpo);
   float l = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(l), col, 1.10);
-  col *= mix(vec3(1.0), vec3(1.02, 1.0, 0.975), smoothstep(0.4, 0.95, l));
 
   // fine grain, strongest in the mid shadows, plus dither against banding
   float n1 = hash12(gl_FragCoord.xy + fract(uTime * 7.31) * 113.0), n2 = hash12(gl_FragCoord.xy + 57.0 + fract(uTime * 5.17) * 131.0);
-  col += (n1 + n2 - 1.0) * (0.0055 + 0.012 * smoothstep(0.0, 0.18, l) * (1.0 - smoothstep(0.35, 0.9, l)));
+  col += (n1 + n2 - 1.0) * (0.0045 + 0.012 * smoothstep(0.0, 0.18, l) * (1.0 - smoothstep(0.35, 0.9, l)));
   o = vec4(max(col, 0.0) * uFade, 1.0);
 }`;
