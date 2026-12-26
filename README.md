@@ -9,7 +9,9 @@ Plain static files, no build step and no libraries:
 | `public/index.html`, `public/styles.css` | Markup, meta tags, type and layout |
 | `public/main.js` | WebGL2 engine, layout, interaction, simulation |
 | `public/shaders.js` | All GLSL: the baked set, the moving scene, water, post |
-| `public/sound.js` | Synthesized sound |
+| `public/elephant.js` | The elephant's behaviour and motion: states, blending, springs, legs |
+| `public/sound.js` | The pad, the reverb and the mix. Off until switched on |
+| `public/audio/` | Recordings, fetched only once sound is on (sources below) |
 | `public/fonts/` | Instrument Serif (headline) and Geist (small text), both SIL Open Font License, self-hosted |
 | `public/still.jpg` | The scene as a photograph, shown where WebGL2 is missing |
 | `public/robots.txt`, `public/sitemap.xml` | For search engines; the name itself is in the title, header and JSON-LD of `index.html` |
@@ -21,8 +23,13 @@ How a frame is made:
 2. **The scene** (elephant, stairs, rocket, traveller, water, mist, lights) is traced every frame, each object only inside its own bounds. Reflections in the water look up the baked set. The render resolution adapts to the GPU.
 3. **Temporal accumulation** resolves the jittered scene at display resolution, following each surface with motion vectors while the camera slides. The set shows through behind it texel for pixel, so it is never scaled or blurred.
 4. **Light shafts, bloom, halation, a film-like tone curve (AgX), grain.**
+5. **Dust**, some 500 small quads drawn onto the finished frame, hidden by what stands before them. Each one's place follows from its number and the time, so nothing is stored.
 
 The water is a wave simulation on the GPU (a height grid stepped with the wave equation, ping-ponging two float textures). Dragging draws a stick through it; taps, footsteps and falling treads drop into it. The treads of the staircase are small rigid bodies on springs, simulated in JavaScript: they give under the light, a launch or a tap scatters them, and they find their places again.
+
+The elephant is driven by a state machine (`idle` and its pastimes, `notice`, `flinch`, `call`, `salute`, `brace`, `gaze`). Each state describes a pose; those that still have weight are mixed, and returning to one that is fading out picks it up where it is. The mix is only a target for springs, which carry position and speed on, so any state can follow any other at any moment without a jump. To add one, add an entry to `STATES` in `elephant.js`.
+
+The pad in `sound.js` has five voices that start close together, glide apart and close again on another chord, one breath every 28 seconds. `CHORDS` holds the notes and `TIMING` when each voice moves.
 
 The composition is set by a few constants at the top of the scene state in `main.js` (`EYE`, `HORIZON`, `DISC`). `DECK`, `HATCH` and `SUN_R` have counterparts in `shaders.js` and must match them.
 
@@ -32,11 +39,28 @@ Debug URL options:
 | --- | --- |
 | `?scale=1` | Pins the render scale of the moving parts |
 | `?still=9` | Simulates to 9 s, freezes, and accumulates a clean still |
+| `?still=12&cue=click@10,click@11` | Plays events into the still: `click`, `launch`, or a state such as `flinch`, each `@` a second |
 | `?light=0.43,0.6` | Puts the light at that fraction of the window |
 | `?bake=8` | Samples per pixel for the set |
 | `?fixed`, `?substeps=N` | 1/60 s per simulation step whatever the frame rate; N steps per frame (for slow machines) |
 
 To renew `still.jpg` and `og-image.jpg`, capture `?scale=1&still=13` at 1680×1050 (type hidden) and 1200×630. `<html data-frames>` counts accumulated frames; a dozen is enough.
+
+### Recordings
+
+All from Epidemic Sound, cut and levelled:
+
+| File | Title |
+| --- | --- |
+| `lake.mp3` | Water, Lap, Forest Lake, Lapping, Calm, Close, Oslo, Ostmarka 01 |
+| `wind.mp3` | Wind, General, Open Field, Wide Noise 02 |
+| `stir.mp3` | Water, Movement, Hand Movements In Water, Stirring 01 |
+| `plunge.mp3` | Water, Impact, Throw Large Rock |
+| `step.mp3` | Water, Movement, Steps, Wading, Gentle, Calm, Beach 01 |
+| `trumpet.mp3` | Animals, Wild, Elephant African, Trumpet Roar, Short |
+| `launch.mp3` | Aircraft, Rocket, Space Shuttle, Launch From Distance, Rumble |
+
+The three loops (`lake`, `wind`, `stir`) carry 0.1 s of themselves on both sides. Their lengths are in `FILES` in `sound.js`.
 
 ## The game (separate site)
 

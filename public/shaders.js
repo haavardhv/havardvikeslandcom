@@ -411,7 +411,7 @@ void main() {
 
 export const SCENE_FRAG = HEAD + `
 layout(location = 0) out vec4 fragColor;   // premultiplied colour, compressed; alpha: how much of the sky is covered
-layout(location = 1) out vec4 oMotion;     // how far this surface moved since the last frame, in display pixels
+layout(location = 1) out vec4 oMotion;     // how far this surface moved since the last frame, in display pixels; its distance
 
 uniform vec2  uRes;      // render resolution
 uniform vec2  uJitter;
@@ -420,10 +420,17 @@ uniform vec3  uOrb;
 uniform float uOrbI;
 uniform vec3  uOrbCol;
 uniform vec4  uShock[4]; // shockwave fronts: centre x, z, radius, strength
-uniform vec4  uEle;      // -, breath, head yaw, head pitch (it stands at the origin, facing -x)
-uniform vec2  uFoot[4];  // step forward or back, lift
-uniform float uTrunk;    // 0 hanging .. 1 raised
-uniform float uStartle;
+// the elephant's joints, from elephant.js. It stands at the origin, facing -x.
+uniform vec4  uBody;       // offset, breath
+uniform vec4  uHead;       // yaw, pitch, roll, jaw
+uniform vec4  uEar;        // spread near, far; lag of the hem near, far
+uniform vec4  uTail;
+uniform float uLid;
+uniform vec3  uTrunk[9];
+uniform vec4  uTrunkB;     // a sphere around the trunk
+uniform vec3  uLeg[20];    // hip, elbow, knee, ankle, sole of each leg
+uniform vec4  uPuff[6];    // its breath in the cold: centre, radius
+uniform float uPuffA[6];
 uniform vec3  uRocket;   // the foot of the rocket
 uniform float uDeck;     // height of the platform it stands on
 uniform vec3  uMan;      // the traveller
@@ -470,13 +477,14 @@ vec2 boxSpan(vec3 ro, vec3 rd, vec3 c, vec3 b) {
 
 /* ---------- the elephant ---------- */
 const float LEG = 5.0;
-const vec3 ELE_C = vec3(-1.0, 4.05, 0.0), ELE_B = vec3(2.95, 4.1, 1.5);
-vec3 bodyC() { return vec3(0.0, LEG + 0.55 + sin(uEle.y) * 0.022 - uStartle * 0.10, 0.0); }
+const vec3 ELE_C = vec3(-1.25, 4.45, 0.0), ELE_B = vec3(3.25, 4.5, 1.6);
+vec3 bodyC() { return vec3(0.0, LEG + 0.55, 0.0) + uBody.xyz; }
 const float HEAD = 1.13;
 vec3 toHead(vec3 p) {
   vec3 q = p - (bodyC() + vec3(-1.40, 0.52, 0.0));
-  q.xz = rot(uEle.z) * q.xz;
-  q.xy = rot(uEle.w) * q.xy;
+  q.xz = rot(uHead.x) * q.xz;
+  q.xy = rot(uHead.y) * q.xy;
+  q.yz = rot(uHead.z) * q.yz;
   return q / HEAD;
 }
 const vec3 EYE = vec3(-0.60, 0.02, 0.325);
@@ -485,27 +493,35 @@ float gRing;    // position along the trunk or a leg, for wrinkle rings; < 0 els
 float gEar;     // 1 on the ears
 
 float earOutline(vec2 q) {
-  q /= 1.16;
-  float a = length((q - vec2(0.34, 0.03)) * vec2(1.0, 1.08)) - 0.40;
-  float b = length((q - vec2(0.25, -0.44)) * vec2(1.0, 0.8)) - 0.25;
+  q /= 1.20;
+  float a = length((q - vec2(0.36, 0.05)) * vec2(0.96, 1.05)) - 0.42;
+  float b = length((q - vec2(0.29, -0.44)) * vec2(1.0, 0.78)) - 0.26;
   float d = smin(a, b, 0.34);
-  float c = length(q - vec2(0.13, -0.80)) - 0.06;
-  return smin(d, c, 0.36) * 1.16;
+  float c = length(q - vec2(0.15, -0.86)) - 0.05;
+  d = smin(d, c, 0.36);
+  // the hem is worn: shallow scallops, a nick
+  float an = atan(q.y + 0.2, q.x - 0.2);
+  d += 0.010 * sin(an * 9.0 + 1.0) + 0.006 * sin(an * 23.0);
+  d = max(d, 0.045 - length(q - vec2(0.80, -0.16)));
+  return d * 1.20;
 }
-
 // x: distance, y: material (1 skin, 1.2 tusk, 1.4 eye, 1.6 cloth, 1.8 platform)
+vec2 gEarP;
 vec2 mapEle(vec3 p) {
   gRing = -1.0; gEar = 0.0;
   vec3 bc = bodyC();
   vec3 b = p - bc;
   float az = abs(b.z);
   // barrel, shoulders, the high back, haunches, a slack belly
-  float d = sdEll(b - vec3(0.02, -0.06, 0.0), vec3(1.28, 0.84, 0.74));
+  float d = sdEll(b - vec3(0.02, -0.06, 0.0), vec3(1.28, 0.84 + 0.008 * uBody.w, 0.74 + 0.016 * uBody.w));
   d = smin(d, sdEll(b - vec3(-0.78, 0.10, 0.0), vec3(0.66, 0.82, 0.60)), 0.28);
   d = smin(d, sdEll(b - vec3(0.10, 0.40, 0.0), vec3(1.02, 0.50, 0.42)), 0.34);
   d = smin(d, sdEll(b - vec3(0.98, 0.0, 0.0), vec3(0.60, 0.76, 0.60)), 0.30);
   d = smin(d, sdEll(vec3(b.x - 1.02, b.y + 0.16, az - 0.34), vec3(0.46, 0.66, 0.26)), 0.20);
   d = smin(d, sdEll(vec3(b.x + 0.86, b.y + 0.20, az - 0.36), vec3(0.40, 0.66, 0.24)), 0.18);
+  // shoulder blade and the muscle in front of the hip
+  d = smin(d, cone(vec3(b.xy, az), vec3(-0.66, 0.52, 0.34), vec3(-0.90, -0.30, 0.50), 0.09, 0.12), 0.14);
+  d = smin(d, cone(vec3(b.xy, az), vec3(0.80, 0.40, 0.36), vec3(0.70, -0.42, 0.50), 0.07, 0.10), 0.18);
   // a hint of spine and hip bone under the skin
   d = smin(d, cone(b, vec3(-0.9, 0.80, 0.0), vec3(1.1, 0.66, 0.0), 0.07, 0.05), 0.20);
   d = smin(d, length(vec3(b.x - 1.02, b.y - 0.52, az - 0.30)) - 0.10, 0.22);
@@ -514,56 +530,67 @@ vec2 mapEle(vec3 p) {
 
   // head
   vec3 q = toHead(p);
-  float hb = length(q - vec3(-0.45, -0.4, 0.0)) - 2.5;
+  float hb = length(q - vec3(-0.70, -0.1, 0.0)) - 3.15;
   float mat = 1.0;
-  if (hb < 0.0) {
+  if (hb >= 0.0) d = min(d, hb * HEAD + 0.20);   // more than any blend below reaches
+  else {
     vec3 s = vec3(q.x, q.y, abs(q.z));
     float hd = sdEll(q - vec3(-0.26, 0.14, 0.0), vec3(0.50, 0.52, 0.38));
     hd = smin(hd, length(s - vec3(-0.20, 0.44, 0.15)) - 0.26, 0.16);               // twin domes
     hd = smin(hd, sdEll(s - vec3(-0.34, -0.14, 0.20), vec3(0.32, 0.36, 0.17)), 0.16);  // cheeks
     hd = smin(hd, cone(s, vec3(-0.62, 0.17, 0.10), vec3(-0.50, 0.15, 0.32), 0.10, 0.06), 0.12);   // brow
-    hd = smin(hd, cone(q, vec3(-0.30, -0.34, 0.0), vec3(-0.70, -0.62, 0.0), 0.18, 0.055), 0.16);  // lower jaw
+    hd = smin(hd, cone(q, vec3(-0.30, -0.34, 0.0), mix(vec3(-0.70, -0.62, 0.0), vec3(-0.58, -0.90, 0.0), uHead.w), 0.18, 0.055), 0.16);  // lower jaw
     hd = smax(hd, -(length(s - vec3(-0.60, 0.02, 0.39)) - 0.075), 0.06);           // eye socket
     // lids
-    hd = smin(hd, cone(s, EYE + vec3(-0.07, 0.035, 0.015), EYE + vec3(0.075, 0.03, 0.025), 0.022, 0.018), 0.03);
+    hd = smin(hd, cone(s, EYE + vec3(-0.07, 0.035 - 0.045 * uLid, 0.015 + 0.03 * uLid), EYE + vec3(0.075, 0.03 - 0.045 * uLid, 0.025 + 0.02 * uLid), 0.022 + 0.012 * uLid, 0.018 + 0.012 * uLid), 0.03);
+    // the hollow of the temple, and a fold under the eye
+    hd = smax(hd, -(length((s - vec3(-0.24, 0.20, 0.44)) * vec3(1.0, 0.8, 1.0)) - 0.10), 0.12);
+    hd = smin(hd, cone(s, vec3(-0.66, -0.12, 0.27), vec3(-0.44, -0.16, 0.36), 0.022, 0.018), 0.05);
     hd = smin(hd, cone(s, EYE + vec3(-0.06, -0.045, 0.01), EYE + vec3(0.06, -0.045, 0.02), 0.018, 0.016), 0.03);
     d = smin(d, hd * HEAD, 0.26);
 
     // ears: big thin sheets, hinged at the skull, cupped and rippling at the hem
     vec3 e = s - vec3(-0.14, 0.16, 0.33);
-    float flap = 0.62 + 0.07 * sin(uTime * 0.9) * sin(uTime * 0.23) + uStartle * 0.55
-               + 1.05 * max(uEle.z * sign(q.z), 0.0);        // swings clear of the shoulder as the head turns
+    bool near = q.z > 0.0;
+    float flap = near ? uEar.x : uEar.y, lag = near ? uEar.z : uEar.w;
     e.xz = rot(-flap) * e.xz;
     e.xy = rot(0.10) * e.xy;
-    if (length(e - vec3(0.3, -0.25, 0.0)) < 1.4) {
+    if (length(e - vec3(0.3, -0.25, 0.0)) < 1.45) {
       float o = earOutline(e.xy);
       float hem = smoothstep(-0.28, 0.0, o);
       float bend = 0.30 * e.x * e.x - 0.10 * e.x
-                 + 0.030 * hem * sin(e.y * 13.0 + e.x * 5.0 + 0.5 * sin(uTime * 0.9)) - 0.05 * hem * smoothstep(0.0, 0.5, e.y);
-      float sheet = abs(e.z + bend) - 0.012 - 0.012 * hem - 0.03 * smoothstep(0.30, 0.0, e.x);
+                 + 0.030 * hem * sin(e.y * 13.0 + e.x * 5.0 + 0.5 * sin(uTime * 0.9) + 4.0 * lag) - 0.05 * hem * smoothstep(0.0, 0.5, e.y) + lag * e.x * e.x;
+      // the upper rim folds over on itself
+      float roll = smoothstep(-0.13, -0.03, o) * smoothstep(-0.05, 0.25, e.y);
+      bend -= 0.05 * roll;
+      float sheet = abs(e.z + bend) - 0.012 - 0.010 * hem - 0.022 * roll - 0.03 * smoothstep(0.30, 0.0, e.x);
       float ed = smax(o, sheet, 0.03) * 0.72 * HEAD;
-      if (ed < d) gEar = 1.0;
+      if (ed < d) { gEar = 1.0; gEarP = e.xy; }
       d = smin(d, ed, 0.04);
     }
 
-    // the trunk: five tapering segments, hanging in a lazy S or thrown up in a call
-    float sw = sin(uTime * 0.7) * 0.07;
-    vec3 t0 = vec3(-0.52, 0.04, 0.0);
-    vec3 k = q;    // it hangs plumb, whatever the head does
-    k.xy = rot(-uEle.w * 0.85 * (1.0 - uTrunk)) * (k.xy - t0.xy) + t0.xy;
-    vec3 t1 = mix(vec3(-0.86, -0.38, 0.0), vec3(-1.04, -0.06, 0.0), uTrunk);
-    vec3 t2 = mix(vec3(-1.02, -0.98, sw * 0.4), vec3(-1.50, 0.18, 0.0), uTrunk);
-    vec3 t3 = mix(vec3(-1.05, -1.62, sw), vec3(-1.80, 0.62, 0.0), uTrunk);
-    vec3 t4 = mix(vec3(-1.14, -2.18, sw * 1.6), vec3(-1.84, 1.12, 0.0), uTrunk);
-    vec3 t5 = mix(vec3(-1.38, -2.48, sw * 2.0), vec3(-1.62, 1.46, 0.0), uTrunk);
-    float h0, h1, h2, h3, h4;
-    float a0 = cone(k, t0, t1, 0.30, 0.205, h0), a1 = cone(k, t1, t2, 0.205, 0.150, h1), a2 = cone(k, t2, t3, 0.150, 0.112, h2);
-    float a3 = cone(k, t3, t4, 0.112, 0.082, h3), a4 = cone(k, t4, t5, 0.082, 0.062, h4);
-    float m = min(min(min(a0, a1), min(a2, a3)), a4);
-    float tr = smin(smin(smin(smin(a0, a1, 0.10), a2, 0.10), a3, 0.08), a4, 0.08) * HEAD;
-    float along = m == a0 ? h0 * 0.54 : m == a1 ? 0.54 + h1 * 0.62 : m == a2 ? 1.16 + h2 * 0.64 : m == a3 ? 1.80 + h3 * 0.57 : 2.37 + h4 * 0.38;
-    if (tr < d + 0.04) { gRing = along; if (tr < d) gEar = 0.0; }
-    d = smin(d, tr, 0.16);
+    // the trunk: one tapering muscle along the chain of joints. It hangs plumb, whatever
+    // the head does, so the joints come with roll and pitch taken out.
+    vec3 k = q;
+    k.yz = rot(-uHead.z) * k.yz;
+    k.xy = rot(-uHead.y) * (k.xy - vec2(-0.52, 0.04)) + vec2(-0.52, 0.04);
+    float tb = length(k - uTrunkB.xyz) - uTrunkB.w - 0.32;
+    if (tb > 0.3) d = min(d, tb * HEAD);
+    else {
+      float tr = 1e3, tm = 1e3, along = 0.0, r0 = 0.300;
+      for (int i = ZERO; i < 8; i++) {
+        float s1 = float(i + 1) / 8.0, h;
+        float r1 = 0.062 + 0.238 * pow(1.0 - s1, 1.7) + 0.010 * smoothstep(0.86, 1.0, s1);
+        float c = cone(k, uTrunk[i], uTrunk[i + 1], r0, r1, h);
+        if (c < tm) { tm = c; along = (float(i) + h) * 0.34375; }
+        tr = smin(tr, c, 0.022);
+        r0 = r1;
+      }
+      // the nostrils open at the tip
+      tr = smax(tr, -(length(k - uTrunk[8] - 0.06 * normalize(uTrunk[8] - uTrunk[7])) - 0.040), 0.02) * HEAD;
+      if (tr < d + 0.04) { gRing = along; if (tr < d) gEar = 0.0; }
+      d = smin(d, tr, 0.16);
+    }
 
     // tusks: a tapering arc, splayed a little outward
     vec3 u = s - vec3(-1.2317, -0.0432, 0.235);
@@ -576,36 +603,36 @@ vec2 mapEle(vec3 p) {
     if (ey < d) { d = ey; mat = 1.4; gRing = -1.0; gEar = 0.0; }
   }
 
-  // impossibly long legs: a heavy shoulder that dwindles to stilts with knuckled joints
+  // impossibly long legs: a heavy shoulder that dwindles to stilts. Two bones under
+  // thin skin, tendons behind them, flat knuckles at the joints.
   for (int i = ZERO; i < 4; i++) {
-    float front = i < 2 ? 1.0 : 0.0;
-    float fx = i < 2 ? -0.84 : 0.98;
-    float sd = (i == 0 || i == 3) ? 1.0 : -1.0;
-    float swing = uFoot[i].y;
-    vec3 hip = vec3(fx, LEG + 0.28, 0.37 * sd);
-    vec3 foot = vec3(fx + uFoot[i].x, 0.10 + swing * 0.30, 0.42 * sd);
-    float lb = length(p.xz - mix(foot.xz, hip.xz, clamp(p.y / LEG, 0.0, 1.0))) - 0.62;
-    if (lb > 0.5) { d = min(d, lb); continue; }
-    float bendy = mix(0.10, -0.12, front);
-    vec3 k1 = mix(hip, foot, 0.29) + vec3(-bendy * 0.6 - swing * 0.05, 0.0, 0.0);
-    vec3 k2 = mix(hip, foot, 0.62) + vec3(bendy - swing * 0.16, 0.0, 0.0);
-    vec3 an = foot + vec3(0.02 * front + swing * 0.05, 0.24, 0.0);
-    float l = cone(p, hip, k1, 0.30, 0.115);
-    l = smin(l, sdEll(p - k1, vec3(0.112, 0.15, 0.106)), 0.07);
-    l = smin(l, cone(p, k1, k2, 0.078, 0.054), 0.08);
-    l = smin(l, sdEll(p - k2, vec3(0.084, 0.12, 0.080)), 0.06);
-    l = smin(l, cone(p, k2, an, 0.052, 0.044), 0.06);
-    l = smin(l, cone(p, an, foot - vec3(0.0, 0.02, 0.0), 0.058, 0.115), 0.07);
-    l = smax(l, foot.y - 0.10 - p.y, 0.03);          // a flat sole
-    if (l < d) { gRing = 10.0 + p.y; gEar = 0.0; mat = 1.0; }
-    d = smin(d, l, 0.12);
+    vec3 hip = uLeg[i * 5], el = uLeg[i * 5 + 1], kn = uLeg[i * 5 + 2], an = uLeg[i * 5 + 3], ft = uLeg[i * 5 + 4];
+    float lb = min(cone(p, hip, kn, 0.44, 0.24), cone(p, kn, ft, 0.24, 0.24));
+    if (lb > 0.4) { d = min(d, lb); continue; }
+    float back = i < 2 ? 0.045 : -0.045;
+    vec3 u1 = normalize(kn - hip), u2 = normalize(an - kn);
+    float l = cone(p, hip, el, 0.31, 0.112);
+    l = smin(l, cone(p, mix(hip, el, 0.30) - vec3(back * 2.2, 0.0, 0.0), mix(hip, el, 0.92) - vec3(back * 0.6, 0.0, 0.0), 0.17, 0.070), 0.10);   // the long muscle
+    l = smin(l, cone(p, el - u1 * 0.09, el + u1 * 0.07, 0.092, 0.084), 0.09);
+    l = smin(l, cone(p, el, kn, 0.074, 0.050), 0.07);
+    l = smin(l, cone(p, el + vec3(back * 0.35, 0.10, 0.0), kn + vec3(back * 0.95, 0.10, 0.0), 0.036, 0.026), 0.030);     // tendon
+    l = smin(l, cone(p, kn - u1 * 0.07 - vec3(back * 0.35, 0.0, 0.0), kn + u2 * 0.06 - vec3(back * 0.25, 0.0, 0.0), 0.062, 0.056), 0.06);
+    l = smin(l, cone(p, kn, an, 0.046, 0.043), 0.06);
+    l = smin(l, cone(p, kn + vec3(back * 0.2, 0.02, 0.0), an + vec3(back * 0.75, 0.04, 0.0), 0.022, 0.024), 0.025);
+    vec3 up = normalize(an - ft);
+    l = smin(l, cone(p, an, ft - up * 0.02, 0.058, 0.118), 0.08);
+    l = smax(l, -dot(p - ft, up) - 0.10, 0.03);          // a flat sole
+    if (l < d) { gRing = 10.0 + dot(p - ft, up); gEar = 0.0; mat = 1.0; }
+    d = smin(d, l, 0.13);
   }
-  // tail and its tuft
-  vec3 tb = bc + vec3(1.52, 0.22, 0.0);
-  float ts = sin(uTime * 1.3) * 0.06;
-  vec3 tm = tb + vec3(0.20, -0.55, ts * 0.5), te = tb + vec3(0.17 + ts, -1.15, ts);
-  float tl = min(cone(p, tb, tm, 0.045, 0.024), cone(p, tm, te, 0.024, 0.016));
-  tl = smin(tl, sdEll(p - te - vec3(0.0, -0.10, 0.0), vec3(0.035, 0.14, 0.03)), 0.04);
+  // tail and its tuft of wire
+  vec3 tb = bc + vec3(1.50, 0.24, 0.0);
+  vec3 tm = tb + 0.60 * normalize(vec3(sin(uTail.x), -cos(uTail.x), 0.8 * sin(uTail.y)));
+  vec3 td = normalize(vec3(sin(uTail.z), -cos(uTail.z), 0.8 * sin(uTail.w)));
+  vec3 te = tm + 0.62 * td;
+  float tl = smin(cone(p, tb, tm, 0.050, 0.024), cone(p, tm, te, 0.024, 0.014), 0.03);
+  float hair = 0.75 + 0.25 * abs(sin(atan(p.z - te.z, p.x - te.x) * 4.0));
+  tl = smin(tl, cone(p, te - td * 0.06, te + td * 0.20, 0.020, 0.032 * hair), 0.03);
   d = smin(d, tl, 0.05);
 
   // the saddle: a heavy cloth, then a round platform with four arms for the cargo
@@ -627,38 +654,53 @@ vec2 mapEle(vec3 p) {
 }
 
 // Relief of the hide, in world units; ring/ear come from the last mapEle at p.
-float hide(vec3 p, float ring, float ear, float foot) {
+// Distance between the two nearest cells: zero along the cracks of dried mud.
+float cracks(vec3 p) {
+  vec3 ip = floor(p), f = p - ip;
+  float a = 9.0, b = 9.0;
+  for (int i = ZERO; i < 27; i++) {
+    vec3 g = vec3(float(i % 3), float((i / 3) % 3), float(i / 9)) - 1.0;
+    vec3 c = ip + g;
+    vec3 o = g + 0.5 + 0.42 * (2.0 * vec3(hash13(c), hash13(c + 19.7), hash13(c + 43.1)) - 1.0) - f;
+    float d = dot(o, o);
+    if (d < a) { b = a; a = d; } else b = min(b, d);
+  }
+  return sqrt(b) - sqrt(a);
+}
+float hide(vec3 p, float ring, float ear, float foot, vec2 ep) {
   float s = 0.0;
-  // slack folds, running down the flanks
-  float w1 = vnoise3(p * vec3(3.4, 1.3, 3.0) + vec3(0.0, 0.0, 7.0));
-  s -= 0.010 * pow(1.0 - abs(2.0 * w1 - 1.0), 5.0) * (1.0 - ear);
-  s += 0.014 * (vnoise3(p * vec3(6.0, 3.2, 6.0) + 3.0) - 0.5) * (1.0 - 0.7 * ear);    // slack skin over muscle
-  // creases: two crossing sets of wandering lines, which break the hide into small
-  // plates, then finer crackle; each fades once it passes below a pixel
-  float f1 = 1.0 - smoothstep(0.012, 0.034, foot), f2 = 1.0 - smoothstep(0.008, 0.024, foot), f3 = 1.0 - smoothstep(0.003, 0.010, foot);
-  if (f1 > 0.0) {
-    vec3 wv = vec3(vnoise3(p * 2.3), vnoise3(p * 2.3 + 11.0), vnoise3(p * 7.0 + 5.0));
-    float a = dot(p, vec3(31.0, 19.0, 12.0)) + wv.x * 11.0 + wv.z * 5.0;
-    float b = dot(p, vec3(-17.0, 39.0, 18.0)) + wv.y * 11.0 + wv.z * 6.0;
-    float ga = pow(1.0 - abs(sin(a)), 4.0), gb = pow(1.0 - abs(sin(b)), 4.0);
-    float where = ring >= 0.0 ? 0.35 : 1.0;
-    s -= f1 * where * (0.0042 * ga * (0.2 + 0.8 * wv.y) + 0.0048 * gb * (0.2 + 0.8 * wv.x));
-    if (f2 > 0.0) {
-      float c = pow(1.0 - abs(sin(a * 2.7 + b * 0.9 + wv.z * 5.0)), 3.0), d = pow(1.0 - abs(sin(b * 2.3 - a * 0.7 + wv.z * 4.0)), 3.0);
-      s -= f2 * 0.0020 * (c + d);
-    }
+  bool leg = ring > 9.0, tr = ring > -0.5 && !leg;
+  vec3 wv = vec3(vnoise3(p * 2.3), vnoise3(p * 2.3 + 11.0), vnoise3(p * 6.0 + 5.0)) - 0.5;
+  float f1 = 1.0 - smoothstep(0.020, 0.050, foot), f2 = 1.0 - smoothstep(0.007, 0.020, foot), f3 = 1.0 - smoothstep(0.003, 0.010, foot);
+  if (ear > 0.5) {
+    // veins fan out from the hinge and fork; between them the skin is slack
+    float r = length(ep - vec2(-0.05, 0.05)), a = atan(ep.y - 0.05, ep.x + 0.05);
+    float v1 = 1.0 - abs(2.0 * vnoise(vec2(a * 3.6 + 0.8 * wv.x, r * 1.2)) - 1.0);
+    float v2 = 1.0 - abs(2.0 * vnoise(vec2(a * 8.5 + 1.6 * wv.y, r * 2.6 + 7.0)) - 1.0);
+    s += 0.011 * pow(v1, 7.0) * smoothstep(1.1, 0.2, r) + 0.006 * pow(v2, 7.0) * smoothstep(0.15, 0.5, r);
+    s += 0.010 * (vnoise(ep * 5.0 + 3.0) - 0.5);
   }
-  if (f3 > 0.0) s -= f3 * 0.0011 * pow(1.0 - abs(2.0 * vnoise3(p * 62.0 + 9.0) - 1.0), 2.0);
+  // the hide itself: plates between cracks, small plates inside the large ones
+  vec3 st = vec3(1.0, ear > 0.5 || tr ? 1.0 : leg ? 1.5 : 1.25, 1.0);
+  for (int i = ZERO; i < 2; i++) {
+    float a = i == 0 ? f1 * (ear > 0.5 ? 0.0 : tr ? 0.0040 : leg ? 0.0036 : 0.0078) * (0.45 + 1.1 * (wv.x + 0.5)) : f2 * 0.0034;
+    if (a > 0.0) s -= a * smoothstep(0.25, 0.0, cracks(p * st * (i == 0 ? 8.5 : 18.5) + 3.0 * wv));
+  }
+  if (ear > 0.5) return s;
+  // slack folds, running down the flanks and gathering at the joints
+  float fold = 1.0 - abs(2.0 * vnoise3(p * (leg ? vec3(5.0, 1.0, 5.0) : vec3(4.4, 1.15, 3.2)) + vec3(0.0, 0.0, 7.0) + 0.5 * wv) - 1.0);
+  s -= (leg ? 0.007 : 0.021) * pow(fold, 5.0);
+  s += 0.018 * (vnoise3(p * vec3(6.0, 3.2, 6.0) + 3.0) - 0.5);
+  if (f3 > 0.0) s -= f3 * 0.0013 * pow(1.0 - abs(2.0 * vnoise3(p * 62.0 + 9.0) - 1.0), 2.0);
   if (ring >= 0.0) {
-    // rings around the trunk and the leg joints: irregular spacing, sharp grooves
-    bool leg = ring > 9.0;
+    // rings around the trunk and the joints: uneven, broken, deeper where it bends
     float u = leg ? ring - 10.0 : ring;
-    float fr = leg ? 15.0 : 15.0 + 5.0 * u;
-    float v = u * fr + 0.9 * vnoise3(p * 5.0) + 0.7 * vnoise(vec2(u * 9.0, 2.0));
-    float g = pow(abs(sin(v * 3.14159)), 0.55);
-    s += (leg ? 0.0016 : 0.0070) * (0.4 + vnoise3(p * 3.1)) * (g - 0.7) * f1;
+    float fr = leg ? 13.0 : 11.0 + 5.0 * u;
+    float v = u * fr + 1.6 * wv.z + 1.3 * wv.y + 0.7 * vnoise(vec2(u * 9.0, 2.0));
+    float g = pow(abs(sin(v * 3.14159)), 0.6);
+    s += (leg ? 0.0034 : 0.0125) * (0.35 + 1.3 * vnoise3(p * 3.1 + 2.0)) * (g - 0.7) * f1;
+    if (!leg) s += 0.0035 * f2 * (abs(sin(v * 9.4248 + 2.0 * wv.x)) - 0.6);
   }
-  if (ear > 0.5) s += 0.006 * vnoise3(p * vec3(9.0, 5.0, 9.0));   // veins under the ear
   return s;
 }
 
@@ -912,25 +954,34 @@ vec3 orbGlow(vec3 ro, vec3 rd, float tmax) {
 }
 
 /* ---------- materials ---------- */
-vec3 lit(vec3 p, vec3 n, vec3 ns, vec3 v, vec3 alb, float rough, float f0, float ao, bool first, float wrap, bool self) {
-  // the cursor's light
-  vec3 L = uOrb - p;
+// Each kind of thing describes its surface here and returns only the light it adds of its
+// own. All are then lit in one place: the shadow rays are by far the longest code, and a
+// GPU driver compiles a copy for every place they are called from.
+struct Surface { vec3 p, n, ns, alb; float rough, f0, ao, wrap, keep; bool self; };
+Surface S;     // keep: how much of the lit surface shows (the open hatch covers it)
+vec3 lit(vec3 v, bool first) {
+  vec3 p = S.p, n = S.n, ns = S.ns, alb = S.alb;
+  float rough = S.rough, f0 = S.f0, ao = S.ao, wrap = S.wrap;
+  // the cursor's light, and the corona from behind
+  vec3 L = uOrb - p, K = ringDir(ns);
   float dl = length(L);
   L /= dl;
   float at = orbAtt(dl);
-  float sh = first ? shadow(p + n * 0.02, L, dl - 0.05, 14.0, self) : 1.0;
   float nl = clamp((dot(n, L) + wrap) / (1.0 + wrap), 0.0, 1.0);
-  sh = mix(1.0, sh, smoothstep(-0.05, 0.25, dot(n, L)));
-  vec3 col = (alb * nl * 0.42 + ggx(n, v, L, rough, f0)) * orbTone(at) * at * sh;
-  // the corona, from behind
-  vec3 K = ringDir(ns);
   float cl = max(dot(ns, K) + 0.10, 0.0) / 1.10;
   float fuzz = pow(1.0 - max(dot(ns, v), 0.0), 3.2) * smoothstep(0.0, 0.35, dot(ns, K)) * rough;
-  float csh = (first && cl > 0.0) ? shadow(p + n * 0.03, K, 9.0, 12.0, self) : (cl > 0.0 ? 0.8 : 0.0);
+  vec2 sh = vec2(1.0, cl > 0.0 ? 0.8 : 0.0);
+  if (first) for (int i = ZERO; i < 2; i++) {
+    if (i == 0 ? at < 0.002 || nl <= 0.0 : cl <= 0.0) continue;
+    float q = shadow(p + n * (i == 0 ? 0.02 : 0.03), i == 0 ? L : K, i == 0 ? dl - 0.05 : 9.0, i == 0 ? 14.0 : 12.0, S.self);
+    if (i == 0) sh.x = q; else sh.y = q;
+  }
+  sh.x = mix(1.0, sh.x, smoothstep(-0.05, 0.25, dot(n, L)));
+  vec3 col = (alb * nl * 0.42 + ggx(n, v, L, rough, f0)) * orbTone(at) * at * sh.x;
   // capped: an edge thinner than a pixel must not sparkle as it moves
-  col += COR_COL * (1.0 + uFlare * 0.6 + uDiamond.w) * csh * min(vec3(0.42), alb * cl * 0.85 + ggx(ns, v, K, max(rough, 0.32), f0) * 0.75 + fuzz * 1.1);
+  col += COR_COL * (1.0 + uFlare * 0.6 + uDiamond.w) * sh.y * min(vec3(0.42), alb * cl * 0.85 + ggx(ns, v, K, max(rough, 0.32), f0) * 0.75 + fuzz * 1.1 * smoothstep(0.1, 0.7, ao));
   // the rest of the sky: a little more from over our left shoulder
-  col += alb * vec3(0.020, 0.023, 0.030) * pow(clamp(0.5 + 0.5 * dot(n, vec3(-0.66, 0.50, 0.56)), 0.0, 1.0), 2.5) * ao;
+  col += alb * vec3(0.062, 0.068, 0.084) * pow(clamp(0.5 + 0.5 * dot(n, vec3(-0.74, 0.58, 0.34)), 0.0, 1.0), 3.2) * ao;
   col += alb * ambient(n) * ao;
   // the flame of the rocket
   if (uFire > 0.001) {
@@ -946,14 +997,15 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
   float foot = gPx * t;
   float eps = max(0.0025, foot * 0.7);
   vec3 g = vec3(0.0);
-  for (int i = ZERO; i < 4; i++) {
-    vec3 e = 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
+  for (int i = ZERO; i < 5; i++) {       // the last round, at the point itself, is for the material
+    vec3 e = i > 3 ? vec3(0.0) : 0.5773 * (2.0 * vec3(float(((i + 3) >> 1) & 1), float((i >> 1) & 1), float(i & 1)) - 1.0);
     g += e * mapEle(p + e * eps).x;
   }
   vec3 n0 = normalize(g), n = n0;
-  mapEle(p);
   float ring = gRing, ear = gEar;
+  vec2 ep = gEarP;
   vec3 v = -rd;
+  float vein = 0.0;
 
   float ao = 1.0;
   if (first) {
@@ -997,23 +1049,39 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
     float onHead = smoothstep(0.35, -0.05, hq.x) * step(3.0, p.y);
     if (ring > -0.5 && ring < 9.0 || ear > 0.5 || onHead > 0.5) sp = hq * HEAD + 20.0;
     float he = max(0.0022, foot * 0.55);
-    float h0 = hide(sp, ring, ear, foot);
+    float h0 = 0.0;
     vec3 gd = vec3(0.0);
-    for (int i = ZERO; i < 3; i++) {
-      vec3 e = vec3(i == 0 ? 1.0 : 0.0, i == 1 ? 1.0 : 0.0, i == 2 ? 1.0 : 0.0) * he;
-      mapEle(p + e);
+    if (first) for (int i = ZERO; i < 4; i++) {
+      vec3 e = vec3(i == 1 ? he : 0.0, i == 2 ? he : 0.0, i == 3 ? he : 0.0);
+      if (i > 0) mapEle(p + e); else { gRing = ring; gEar = ear; gEarP = ep; }
       float r1 = (ring < 0.0 || gRing < 0.0 || abs(gRing - ring) > 0.5) ? ring : gRing;
-      gd += (hide(sp + (sp == p ? e : (toHead(p + e) - hq) * HEAD), r1, ear, foot) - h0) / he * (e / he);
+      float hi = hide(sp + (sp == p ? e : (toHead(p + e) - hq) * HEAD), r1, ear, foot, ear > 0.5 && gEar > 0.5 ? gEarP : ep);
+      if (i == 0) h0 = hi; else gd += (hi - h0) / he * (e / he);
     }
     gd -= n0 * dot(gd, n0);
-    n = normalize(n0 - gd * 1.15);
+    n = normalize(n0 - gd * 1.25);
     if (dot(n, v) < 0.02) n = normalize(n + v * (0.02 - dot(n, v)));
 
     float mott = vnoise3(sp * 1.7) * 0.6 + vnoise3(sp * 5.3) * 0.4;
-    alb = mix(vec3(0.140, 0.134, 0.136), vec3(0.265, 0.250, 0.244), mott);
+    alb = mix(vec3(0.135, 0.128, 0.130), vec3(0.270, 0.252, 0.244), mott);
     alb = mix(alb, vec3(0.42, 0.34, 0.305), 0.16 * ear * smoothstep(0.35, 0.75, vnoise3(sp * 6.0)));   // depigmented freckling
-    float cav = smoothstep(-0.020, 0.006, h0);
-    alb *= mix(0.55, 1.0, cav);
+    float cav = smoothstep(-0.030, 0.006, h0);
+    vein = smoothstep(0.004, 0.012, h0) * ear;
+    alb *= mix(0.42, 1.08, cav);
+    // dust has settled on what faces the sky and stays out of the creases
+    float dust = smoothstep(0.15, 0.95, n0.y) * (0.35 + 0.65 * vnoise3(p * 4.1 + 6.0)) * mix(0.2, 1.0, cav);
+    alb = mix(alb, vec3(0.40, 0.345, 0.285), 0.55 * dust);
+    // the lining of the mouth, and bare pink skin toward the end of the trunk
+    vec3 mq = (hq - vec3(-0.66, -0.46, 0.0)) * vec3(1.0, 1.0, 1.3);
+    alb = mix(alb, vec3(0.42, 0.17, 0.15), uHead.w * smoothstep(0.26, 0.10, length(mq)) * step(-0.5, onHead - 0.5));
+    if (ring > 0.0 && ring < 9.0) alb = mix(alb, vec3(0.42, 0.30, 0.27), 0.30 * smoothstep(0.9, 2.7, ring) * smoothstep(0.45, 0.70, vnoise3(sp * 7.0)));
+    // toenails
+    if (ring > 9.0 && ring < 10.06 && n0.y < 0.7) {
+      vec2 fq = p.xz - uLeg[(p.x < 0.0 ? (p.z > 0.0 ? 0 : 1) : (p.z > 0.0 ? 3 : 2)) * 5 + 4].xz;
+      float an = atan(fq.y, -fq.x) * 2.2;
+      if (abs(an) < 2.6) alb = mix(alb, vec3(0.50, 0.46, 0.40), 0.7 * smoothstep(0.42, 0.30, length(vec2(fract(an) - 0.5, (ring - 9.985) * 7.0))));
+    }
+    rough = mix(0.62, 0.46, cav);
     ao *= mix(0.6, 1.0, cav);
     // salt dried on the shins
     float salt = smoothstep(1.5, 0.05, p.y + 0.9 * (vnoise3(p * vec3(9.0, 5.0, 9.0)) - 0.5));
@@ -1021,13 +1089,20 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
   }
 
   vec3 nw = n, nr = normalize(mix(n0, n, 0.18));
-  vec3 col = lit(pw, nw, nr, -rd, alb, rough, f0, ao, first, wrap, true);
+  S = Surface(pw, nw, nr, alb, rough, f0, ao, wrap, 1.0, true);
+  vec3 col = vec3(0.0);
   if (ear > 0.5 && id < 1.1) {
     // thin enough for light to come through
     vec3 L = uOrb - pw; float dl = length(L);
     float thru = max(dot(-nw, L / dl), 0.0);
-    col += vec3(0.42, 0.16, 0.09) * orbTone(1.0) * orbAtt(dl) * thru * 0.02;
-    col += vec3(0.30, 0.085, 0.05) * max(dot(-nw, uSun), 0.0) * 0.007;
+    col += vec3(0.42, 0.16, 0.09) * orbTone(1.0) * orbAtt(dl) * thru * 0.03 * (1.0 - 0.6 * vein);
+    col += vec3(0.42, 0.12, 0.065) * max(dot(-n0, uSun), 0.0) * 0.013 * (1.0 - 0.75 * vein) * (0.4 + 0.6 * smoothstep(0.1, 0.6, ep.x));
+  }
+  // the lamps on the platform reach the neck, the ears and the haunch
+  for (int i = 0; i < 2; i++) {
+    vec3 L = vec3(i == 0 ? 0.62 : -0.64, uDeck + 0.14, 0.46) + vec3(uBody.x, 0.0, uBody.z) - pw;
+    float d2 = dot(L, L);
+    col += vec3(1.0, 0.62, 0.32) * alb * max(dot(nw, L * inversesqrt(d2)) + 0.1, 0.0) * ao * 0.085 / (0.12 + d2);
   }
   if (id > 1.3 && id < 1.5) col += mirrorSky(reflect(rd, nw), 4.0) * 0.5;
   if (id > 1.1 && id < 1.3) col += mirrorSky(reflect(rd, nw), 5.0) * (0.04 + 0.5 * pow5(1.0 - max(dot(nw, -rd), 0.0))) * ao;
@@ -1058,10 +1133,11 @@ vec3 shadeRocket(vec3 pw, vec3 rd, float t, bool first) {
   if (!fin) alb *= 1.0 - 0.5 * smoothstep(sw * 1.6, sw * 0.4, seam) * min(1.0, 0.0045 / sw);
   alb *= 0.74 + 0.36 * vnoise(vec2(a * 7.0, p.y * 0.9)) * (0.7 + 0.6 * vnoise(vec2(a * 31.0, p.y * 2.0)));
   alb *= mix(0.45, 1.0, smoothstep(0.2, 1.3, p.y + 0.4 * vnoise(vec2(a * 6.0, 1.0))));
-  vec3 col = lit(pw, n, n, -rd, alb, rough, f0, 0.75, first, 0.0, true);
+  S = Surface(pw, n, n, alb, rough, f0, 0.75, 0.0, 1.0, true);
+  vec3 col = vec3(0.0);
   // two lamps on the platform, aimed up the hull
   for (int i = 0; i < 2; i++) {
-    vec3 L = vec3(i == 0 ? 0.50 : -0.52, 0.05 + uDeck - uRocket.y, i == 0 ? 0.42 : 0.40) - p;
+    vec3 L = vec3((i == 0 ? 0.50 : -0.52) + uBody.x - uRocket.x, 0.05 + uDeck - uRocket.y, (i == 0 ? 0.42 : 0.40) + uBody.z - uRocket.z) - p;
     float d2 = dot(L, L); L *= inversesqrt(d2);
     col += vec3(1.0, 0.64, 0.34) * (alb * max(dot(n, L), 0.0) + ggx(n, -rd, L, rough, f0)) * 0.62 / (0.10 + d2);
   }
@@ -1072,11 +1148,13 @@ vec3 shadeRocket(vec3 pw, vec3 rd, float t, bool first) {
   if (along > 0.0 && !fin) {
     vec2 q = vec2(length(p - DOOR * along - vec3(0.0, p.y, 0.0)), p.y - DOOR_Y);
     float dd = length(max(abs(q) - vec2(0.045, 0.115), 0.0)) - 0.040;
-    col = mix(col, vec3(0.05, 0.04, 0.03), smoothstep(fw, -fw, dd - 0.018));
-    col = mix(col, vec3(1.0, 0.60, 0.26) * mix(1.5, 3.4, smoothstep(-0.12, 0.14, q.y)), smoothstep(fw, -fw, dd));
+    float frame = smoothstep(fw, -fw, dd - 0.018), hole = smoothstep(fw, -fw, dd);
     // and a round window above it
-    float w = length(vec2(q.x, p.y - 3.02)) - 0.040;
-    col = mix(col, vec3(1.0, 0.66, 0.32) * 1.7, smoothstep(fw, -fw, w));
+    float win = smoothstep(fw, -fw, length(vec2(q.x, p.y - 3.02)) - 0.040);
+    col = mix(col, vec3(0.05, 0.04, 0.03), frame);
+    col = mix(col, vec3(1.0, 0.60, 0.26) * mix(1.5, 3.4, smoothstep(-0.12, 0.14, q.y)), hole);
+    col = mix(col, vec3(1.0, 0.66, 0.32) * 1.7, win);
+    S.keep = (1.0 - frame) * (1.0 - hole) * (1.0 - win);
   }
   return col;
 }
@@ -1100,8 +1178,8 @@ vec3 shadeTread(vec3 pw, vec3 rd, float t, int k, bool first) {
   vec3 alb = mix(vec3(0.46, 0.45, 0.43), vec3(0.64, 0.625, 0.60), cloud) * (0.80 + 0.35 * pit);
   // the strata show on the edges
   if (abs(ln.y) < 0.004) alb *= 0.72 + 0.45 * vnoise(vec2(lp.y * 160.0, float(k)));
-  vec3 col = lit(pw, n, n, -rd, alb, 0.55, 0.04, 0.8, first, 0.0, false);
-  return col + alb * doorLight(pw, n);
+  S = Surface(pw, n, n, alb, 0.55, 0.04, 0.8, 0.0, 1.0, false);
+  return alb * doorLight(pw, n);
 }
 
 vec3 shadeMan(vec3 pw, vec3 rd, float t, bool first) {
@@ -1116,7 +1194,8 @@ vec3 shadeMan(vec3 pw, vec3 rd, float t, bool first) {
   vec3 alb = vec3(0.050, 0.047, 0.046);                         // a dark wool coat
   if (p.y > 1.56) alb = p.y > 1.69 || p.z > 0.02 ? vec3(0.055, 0.035, 0.022) : vec3(0.42, 0.26, 0.19);
   if (p.x > 0.262 && p.y < 0.78) alb = vec3(0.23, 0.105, 0.045);    // leather
-  return lit(pw, n, n, -rd, alb, 0.7, 0.035, 0.6 + 0.4 * n.y, first, 0.1, false);
+  S = Surface(pw, n, n, alb, 0.7, 0.035, 0.6 + 0.4 * n.y, 0.1, 1.0, false);
+  return vec3(0.0);
 }
 
 /* ---------- the salt flat ---------- */
@@ -1275,7 +1354,7 @@ float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
   float blink = pow(max(sin(uTime * 1.4), 0.0), 18.0);
   if (bp.y > 0.0 && bp.y < tmax + 0.3) col += vec3(1.0, 0.13, 0.07) * (0.05 + blink) * (3.0 / (1.0 + bp.x * bp.x * 9000.0) + 0.010 / (1.0 + bp.x * bp.x * 30.0));
   for (int i = ZERO; i < 2; i++) {
-    vec3 lp = rayPoint(ro, rd, vec3(i == 0 ? 0.50 : -0.52, uDeck + 0.05, i == 0 ? 0.42 : 0.40));
+    vec3 lp = rayPoint(ro, rd, vec3(i == 0 ? 0.50 : -0.52, uDeck + 0.05, i == 0 ? 0.42 : 0.40) + vec3(uBody.x, 0.0, uBody.z));
     if (lp.y > 0.0 && lp.y < tmax + 0.1) col += vec3(1.0, 0.68, 0.38) * (1.6 / (1.0 + lp.x * lp.x * 6000.0) + 0.012 / (1.0 + lp.x * lp.x * 24.0));
   }
   // light inside the hatch, spilling into the mist
@@ -1330,6 +1409,39 @@ float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
   return through;
 }
 
+// A drifting curtain of mist standing at depth z. What is in front of it hides it.
+void veil(inout vec3 col, inout float through, vec3 ro, vec3 rd, float tmax, float z, float top, float amount, float size, float seed) {
+  float t = (z - ro.z) / rd.z;
+  if (t < 0.0 || t > tmax) return;
+  vec3 p = ro + rd * t;
+  if (p.y < 0.0) return;
+  vec2 q = vec2(p.x + uTime * (0.16 + 0.05 * seed), p.y * 2.4 - uTime * 0.02) * size + seed * 17.0;
+  q += 0.9 * vec2(vnoise(q * 0.7 + uTime * 0.03), vnoise(q * 0.7 + 9.0));
+  float n = vnoise(q) * 0.55 + vnoise(q * 2.3 + vec2(uTime * 0.06, 0.0)) * 0.30 + vnoise(q * 5.3) * 0.15;
+  float op = amount * smoothstep(0.32, 0.72, n) * exp(-p.y / top) * smoothstep(0.0, 0.25, p.y) * smoothstep(0.0, 2.5, tmax - t);
+  if (op < 0.001) return;
+  float at = orbAtt(length(p - uOrb));
+  vec3 lum = mistCol(rd, uSun) * 1.35 + orbTone(at) * at * 0.030;
+  if (uFire > 0.001) lum += vec3(1.0, 0.5, 0.2) * uFire * 0.5 / (1.0 + 0.3 * dot(p - uRocket, p - uRocket));
+  col = mix(col, lum, op);
+  through *= 1.0 - op;
+}
+void breath(inout vec3 col, inout float through, vec3 ro, vec3 rd, float tmax) {
+  for (int i = ZERO; i < 6; i++) {
+    if (uPuffA[i] < 0.004) continue;
+    vec4 b = uPuff[i];
+    vec3 bp = rayPoint(ro, rd, b.xyz);
+    float x = bp.x / b.w;
+    if (bp.y < 0.0 || x > 2.2) continue;
+    vec3 h = ro + rd * bp.y - b.xyz;
+    float n = vnoise3(h * (1.5 / b.w) + float(i) * 7.0 + vec3(0.0, -uTime * 0.6, 0.0)) * 0.65 + vnoise3(h * (3.6 / b.w) + 3.0) * 0.35;
+    float op = 0.62 * uPuffA[i] * exp(-x * x * 1.5) * smoothstep(0.18, 0.72, n) * smoothstep(-b.w, b.w, tmax - bp.y);
+    float at = orbAtt(length(b.xyz - uOrb));
+    col = mix(col, mistCol(rd, uSun) * 1.7 + orbTone(at) * at * 0.05, op);
+    through *= 1.0 - op;
+  }
+}
+
 // Where a point that stands still in the world was on screen a frame ago.
 vec2 drift(vec3 p) { return pixelOf((p - uCam) * uView) - pixelOf((p - uPrevCam) * uView); }
 
@@ -1378,6 +1490,7 @@ void main() {
       }
     }
     if (h.id > 0.5) {
+      c += lit(-rd, first) * S.keep;
       if (first) { cover = 1.0; mv = drift(p); }
       else if (thr.x > 0.12) mv = drift(vec3(p.x, -p.y, p.z));
     }
@@ -1396,7 +1509,25 @@ void main() {
   vec3 glow = orbGlow(uCam, rd0, t0);
   col = mix(col - glow, mistCol(rd0, uSun), f) + glow;
   if (cover < 0.5) cover = f;
-  float th = rocketFx(col, uCam, rd0, t0);
+  // back to front: a wisp of high cloud, curtains behind it, its breath, curtains before it
+  float th = 1.0;
+  if (cover < 0.9 && rd0.y > 0.0) {
+    vec3 cp = uCam + rd0 * (90.0 / -rd0.z);
+    vec2 cq = vec2(cp.x * 0.035 + uTime * 0.012, cp.y * 0.16) + 0.8 * vec2(vnoise(cp.xy * vec2(0.05, 0.12) + uTime * 0.01), vnoise(cp.xy * vec2(0.04, 0.15) + 5.0));
+    float cn = vnoise(cq) * 0.5 + vnoise(cq * vec2(2.2, 3.1) + 3.0) * 0.32 + vnoise(cq * vec2(5.0, 8.0)) * 0.18;
+    float op = 0.30 * smoothstep(0.40, 0.76, cn) * smoothstep(2.0, 9.0, cp.y) * smoothstep(40.0, 20.0, cp.y);
+    col = mix(col, mistCol(rd0, uSun) * 1.1, op);
+    th *= 1.0 - op;
+  }
+  for (int i = ZERO; i < 4; i++) {
+    if (i == 2) {
+      breath(col, th, uCam, rd0, t0);
+      th *= rocketFx(col, uCam, rd0, t0);
+    }
+    // depth, height, density, grain
+    vec4 k = i == 0 ? vec4(-34.0, 3.4, 0.90, 0.10) : i == 1 ? vec4(-8.0, 2.0, 0.75, 0.20) : i == 2 ? vec4(5.0, 1.0, 0.52, 0.34) : vec4(15.0, 0.62, 0.42, 0.55);
+    veil(col, th, uCam, rd0, t0, k.x, k.y, k.z, k.w, float(i + 1));
+  }
   float T = (1.0 - cover) * th;
 
   // one bad sample would live on in the history
@@ -1404,7 +1535,7 @@ void main() {
   col = sum >= 0.0 && sum < 1e5 ? max(col, 0.0) : vec3(0.0);
   col /= 1.0 + dot(col, vec3(0.2126, 0.7152, 0.0722));   // compressed so bright samples anti-alias well
   fragColor = vec4(col, 1.0 - T);
-  oMotion = vec4(mv, 0.0, 1.0);
+  oMotion = vec4(mv, min(t0, 999.0), 1.0);
 }`;
 
 /* ------------------------------------------------------------------ *
@@ -1569,6 +1700,78 @@ void main() {
   c += (texture(uImg, uv + vec2(uTexel.x, 0.0)).rgb + texture(uImg, uv - vec2(uTexel.x, 0.0)).rgb + texture(uImg, uv + vec2(0.0, uTexel.y)).rgb + texture(uImg, uv - vec2(0.0, uTexel.y)).rgb) * 2.0;
   c += texture(uImg, uv + uTexel).rgb + texture(uImg, uv - uTexel).rgb + texture(uImg, uv + vec2(uTexel.x, -uTexel.y)).rgb + texture(uImg, uv + vec2(-uTexel.x, uTexel.y)).rgb;
   o = vec4(c / 16.0, 1.0);
+}`;
+
+// Dust in the light. Each mote is a small quad placed by its number and the time alone.
+// It is drawn over the finished frame, so it stays a point and never smears.
+export const NDUST = 460, NMOTH = 44;
+export const DUST_VERT = HEAD + `
+uniform vec3 uCam, uOrb, uLag, uOrbCol;
+uniform float uOrbI, uTime;
+uniform sampler2D uMotion;
+${VIEW}${NOISE}${AIR}
+out vec2 vQ;
+out vec3 vCol;
+out float vSoft;
+const vec3 EYE = vec3(0.0, 0.8, 30.0);
+void main() {
+  int id = gl_VertexID / 6, k = gl_VertexID % 6;
+  vec2 c = vec2(k == 1 || k == 2 || k == 4 ? 1.0 : -1.0, k == 2 || k == 4 || k == 5 ? 1.0 : -1.0);
+  float n = float(id);
+  vec2 h1 = hash22(vec2(n, 1.7)), h2 = hash22(vec2(n, 7.3)), h3 = hash22(vec2(n, 13.9));
+  bool moth = id < ${NMOTH};
+  vec3 p;
+  if (moth) {
+    // a few are drawn to the light, and trail behind it when it moves
+    float w = (0.35 + 0.9 * h3.x) * (h3.y < 0.5 ? -1.0 : 1.0), a = uTime * w + h1.x * 6.2832;
+    float r = 0.16 + 0.95 * h1.y * h1.y;
+    p = mix(uOrb, uLag, h2.x) + r * vec3(cos(a), 0.75 * sin(a * 0.73 + h2.y * 6.0), sin(a) * 0.8)
+      + 0.10 * vec3(sin(uTime * 1.9 + n), sin(uTime * 2.3 + n * 1.7), 0.0);
+  } else {
+    // the rest hang in the air between us and the elephant, and a little beyond
+    float D = mix(3.5, 42.0, pow(h1.x, 0.72));
+    float hy = D / uFocal * 1.10, hx = hy * uOut.x / uOut.y;
+    vec2 drift = uTime * vec2(0.10 + 0.14 * h2.x, 0.035 * (h2.y - 0.35)) + 0.16 * vec2(sin(uTime * (0.2 + 0.3 * h3.x) + n), sin(uTime * (0.25 + 0.3 * h3.y) + n * 2.0));
+    vec2 q = fract(vec2(h1.y, h3.x) + drift / (2.0 * vec2(hx, hy))) * 2.0 - 1.0;
+    p = EYE + uView * vec3(q * vec2(hx, hy), D);
+  }
+  vec3 v = (p - uCam) * uView;
+  float D = length(v);
+  vec3 dir = (p - uCam) / D;
+  float s = uOut.y / 900.0;                       // so it looks the same on any screen
+  float world = (0.005 + 0.010 * h3.y) * uFocal * 450.0 / v.z;
+  float coc = abs(1.0 / v.z - 1.0 / 30.0) * 60.0;    // out of focus close to the lens
+  float r = max(sqrt(world * world + coc * coc), 0.85);
+  // brightest looking into the eclipse, warm beside the light, glinting as it turns
+  float a = acos(clamp(dot(dir, uSun), -1.0, 1.0));
+  float glint = 0.30 + 0.70 * pow(0.5 + 0.5 * sin(uTime * (0.5 + 1.3 * h2.x) + n * 3.0), 3.0);
+  float od = length(p - uOrb);
+  vec3 col = COR_COL * (0.13 + 1.05 / (1.0 + sq(a / 0.21)));
+  col += uOrbCol * uOrbI * (moth ? 0.75 : 1.5) / (1.0 + 5.0 * od * od);
+  col *= glint * (0.35 + 0.65 * h2.y) * pow(0.85 / r, 1.45);
+  col *= smoothstep(0.02, 0.25, p.y) * smoothstep(1.2, 3.0, v.z);
+  vec2 px = pixelOf(v);
+  // hidden by what stands before it
+  ivec2 sz = textureSize(uMotion, 0);
+  float t0 = texelFetch(uMotion, clamp(ivec2(px / uOut * vec2(sz)), ivec2(0), sz - 1), 0).b;
+  col *= smoothstep(-0.05, 0.25, t0 - D);
+  r *= s;
+  vQ = c * (1.0 + 1.0 / r);
+  vCol = col;
+  vSoft = 1.6 / (r + 0.6);
+  gl_Position = vec4((px + c * (r + 1.0)) / uOut * 2.0 - 1.0, 0.0, dot(col, vec3(1.0)) > 0.002 && v.z > 0.5 ? 1.0 : 0.0);
+  if (gl_Position.w == 0.0) gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+}`;
+export const DUST_FRAG = HEAD + `
+in vec2 vQ;
+in vec3 vCol;
+in float vSoft;
+out vec4 o;
+uniform float uFade;
+void main() {
+  float d = length(vQ);
+  float a = smoothstep(1.0 + 0.5 * vSoft, 1.0 - vSoft, d) * mix(1.0, 1.0 - 0.75 * d * d, clamp(2.0 - vSoft * 2.0, 0.0, 1.0));
+  o = vec4(vCol * a * uFade, 0.0);
 }`;
 
 export const OUT_FRAG = HEAD + `

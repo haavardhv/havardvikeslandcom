@@ -8,6 +8,7 @@
 
 import * as GLSL from './shaders.js';
 import { audio } from './sound.js';
+import { createElephant } from './elephant.js';
 
 /* ------------------------------------------------------------------ *
  *  Small vector helpers
@@ -43,6 +44,8 @@ const params = new URLSearchParams(location.search);
 const num = (k) => { const v = parseFloat(params.get(k)); return Number.isFinite(v) ? v : 0; };
 const pinnedScale = num('scale');     // pin the render scale
 const still = num('still');           // simulate to this many seconds, then freeze and accumulate
+// what happens before the freeze: ?still=12&cue=click@10,click@11 or launch@4 or flinch@8
+const cues = (params.get('cue') || '').split(',').filter(Boolean).map((c) => [c.split('@')[0], Number(c.split('@')[1])]);
 const fixedStep = params.has('fixed'); // advance 1/60 s per frame, however long it took
 const substeps = clamp(Math.round(num('substeps')) || 1, 1, 60); // simulation steps per frame, for slow machines
 const lightAt = (params.get('light') || '').split(',').map(Number);
@@ -68,15 +71,21 @@ const vert = gl.createShader(gl.VERTEX_SHADER);
 gl.shaderSource(vert, GLSL.VERT);
 gl.compileShader(vert);
 
-function program(frag) {
+function program(frag, vertex) {
   const p = gl.createProgram();
   const f = gl.createShader(gl.FRAGMENT_SHADER);
   gl.shaderSource(f, frag);
   gl.compileShader(f);
-  gl.attachShader(p, vert);
+  let v = vert;
+  if (vertex) {
+    v = gl.createShader(gl.VERTEX_SHADER);
+    gl.shaderSource(v, vertex);
+    gl.compileShader(v);
+  }
+  gl.attachShader(p, v);
   gl.attachShader(p, f);
   gl.linkProgram(p);
-  return { p, f, u: {} };
+  return { p, f, v, u: {} };
 }
 
 const P = {
@@ -86,13 +95,14 @@ const P = {
   taa: program(GLSL.TAA_FRAG),
   bloomIn: program(GLSL.BLOOM_IN_FRAG),
   shaft: program(GLSL.SHAFT_FRAG),
+  dust: program(GLSL.DUST_FRAG, GLSL.DUST_VERT),
   bloom: program(GLSL.BLOOM_FRAG),
   out: program(GLSL.OUT_FRAG),
 };
 
 function finishPrograms() {
   for (const [name, q] of Object.entries(P)) {
-    if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) giveUp(`${name}: ${gl.getShaderInfoLog(q.f) || gl.getProgramInfoLog(q.p)}`);
+    if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) giveUp(`${name}: ${gl.getShaderInfoLog(q.f) || gl.getShaderInfoLog(q.v) || gl.getProgramInfoLog(q.p)}`);
     const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < n; i++) {
       const key = gl.getActiveUniform(q.p, i).name.replace('[0]', '');
@@ -231,6 +241,7 @@ function syncSound() {
   soundBtn.querySelector('span').textContent = audio.on ? 'on' : 'off';
 }
 soundBtn.addEventListener('click', () => { audio.set(!audio.on); syncSound(); });
+document.addEventListener('visibilitychange', () => audio.hidden(document.hidden));
 syncSound();
 
 /* ------------------------------------------------------------------ *
@@ -254,7 +265,7 @@ const state = {
   orb: [4.2, 0.9, 3.6],
   orbI: 0,
   orbCol: [1, 0.8, 0.6],
-  ele: { breath: 0, yaw: 0, pitch: 0, trunk: 0, trunkT: 99, startle: 0, snap: 0, next: 5, step: null, feet: [-0.16, 0.20, -0.14, 0.10].map((x) => ({ x, lift: 0 })) },
+  lag: [4.2, 0.9, 3.6],   // follows the light, slower
   rocket: { x: 0, z: 0, lift: 0, fire: 0, mode: 'idle', t: 0, shake: 0, trail: { age: 0, top: 0, str: 0 } },
   man: [0, 0, 0],
   flare: 0,
@@ -302,6 +313,11 @@ const stepBuf = { c: new Float32Array(NSTEP * 4), q: new Float32Array(NSTEP * 4)
   const d = norm([a[0] - b[0], 0, a[2] - b[2]]);
   state.man = [a[0] + d[0] * 0.85, 0, a[2] + d[2] * 0.85];
 }
+
+const elephant = createElephant({
+  drop: (x, z, size) => { addDrop(x, z, x, z, 0.24 * size, -0.09 * size); audio.step(size / 1.6); },
+  horn: (again) => audio.horn(again),
+});
 
 /* ------------------------------------------------------------------ *
  *  Layout and the baked set
@@ -485,7 +501,7 @@ function setHover(target) {
   if (target !== hovered) {
     hovered = target;
     // No labels: things just stir when you come near.
-    if (target === 'elephant') state.ele.startle = Math.max(state.ele.startle, 0.35);
+    if (target === 'elephant') elephant.cue('notice');
     else if (target === 'rocket' && state.rocket.mode === 'idle') state.rocket.shake = 0.35;
   }
 }
@@ -532,24 +548,18 @@ canvas.addEventListener('pointerdown', (e) => {
   drag.last = g;
   state.orbI = Math.max(state.orbI, 2.6);
   state.flare = 1;
-  audio.pulse();
+  audio.pulse(pointer.x / innerWidth * 2 - 1, !!g);
   // the shockwave starts where you clicked: on the water, or under the light
-  shocks.push({ o: g ? [g[0], 0, g[1]] : [state.orb[0], state.orb[1], state.orb[2]], water: !!g, age: 0, str: 1, hit: new Set() });
+  shocks.push({ o: g ? [g[0], 0, g[1]] : [state.orb[0], state.orb[1], state.orb[2]], water: !!g, age: 0, str: 1, hit: new Set(target === 'elephant' ? ['ele'] : []) });
   if (shocks.length > 4) shocks.shift();
 
   if (target === 'elephant') {
-    const E = state.ele;
-    E.trunkT = 0;
-    E.startle = 1;
-    E.snap = 1.5;
-    audio.horn();
+    elephant.click();
   } else if (target === 'rocket') {
     const R = state.rocket;
     if (R.mode === 'idle') {
       R.mode = 'rise';   // it floats clear of the elephant before anything burns
       R.t = 0;
-      state.ele.trunkT = -1.2;
-      state.ele.snap = 2;
     } else {
       R.shake = 1;
     }
@@ -607,39 +617,12 @@ function update(dt, t, now) {
   placeCamera([state.pan[0] - 3.2 * intro, state.pan[1] + 0.25 * intro, 5 * intro]);
   state.expo = 1 + 1.6 * Math.exp(-t * 1.5);
 
-  // the elephant stands: it breathes, follows the light, and now and then shifts a foot
-  const E = state.ele;
-  E.breath += dt * 1.15;
-  if (E.step) {
-    const s = E.step;
-    s.t += dt / 1.7;
-    const k2 = Math.min(1, s.t);
-    s.foot.x = s.from + (s.to - s.from) * k2 * k2 * (3 - 2 * k2);
-    s.foot.lift = Math.sin(Math.PI * k2) ** 1.5;
-    if (k2 >= 1) {
-      s.foot.lift = 0;
-      const i = E.feet.indexOf(s.foot);
-      const fx = (i < 2 ? -0.84 : 0.98) + s.foot.x;
-      const fz = i === 0 || i === 3 ? 0.42 : -0.42;
-      addDrop(fx, fz, fx, fz, 0.24, -0.09);
-      E.step = null;
-    }
-  } else if ((E.next -= dt) < 0) {
-    const foot = E.feet[Math.floor(Math.random() * 4)];
-    E.step = { foot, from: foot.x, to: -Math.sign(foot.x) * (0.08 + Math.random() * 0.16), t: 0 };
-    E.next = 6 + Math.random() * 7;
-  }
-  const v = sub(state.orb, [-1.55, 6.05, 0]);
-  const yaw = clamp(Math.atan2(v[2], -v[0]), -0.6, 0.6);
-  const pitch = clamp(Math.atan2(v[1], Math.hypot(v[0], v[2])), -0.35, 0.35);
-  E.snap = Math.max(0, E.snap - dt);
-  const headSpeed = E.snap > 0 ? 7 : 1.2;
-  E.yaw += (yaw - E.yaw) * damp(headSpeed, dt);
-  E.pitch += (pitch - E.pitch) * damp(headSpeed, dt);
-  E.trunkT += dt;
-  const tw = E.trunkT > 0 && E.trunkT < 3.2 ? Math.min(1, E.trunkT / 0.22) * Math.min(1, (3.2 - E.trunkT) / 1.0) : 0;
-  E.trunk += (tw - E.trunk) * damp(14, dt);
-  E.startle *= Math.exp(-dt * 3.5);
+  // the elephant has a mind of its own; the rocket is the one thing it always minds
+  const lift = state.rocket.lift;
+  const near = state.rocket.mode !== 'idle' && state.rocket.mode !== 'gone' && lift < 7;
+  elephant.settle(near ? 'brace' : state.rocket.mode === 'launch' || state.rocket.mode === 'gone' && state.rocket.t < 2.5 ? 'gaze' : 'idle');
+  elephant.update(dt, state.orb);
+  for (let i = 0; i < 3; i++) state.lag[i] += (state.orb[i] - state.lag[i]) * damp(0.9, dt);
 
   // the rocket: idle, rise, gone, return
   const R = state.rocket;
@@ -748,12 +731,8 @@ function updateShocks(dt) {
       }
       st.v[1] += k * 0.3;
     });
-    const E = state.ele;
     const de = reached('ele', [-0.6, 4, 0]);
-    if (de >= 0) {
-      E.startle = Math.max(E.startle, clamp(1.2 * fall / (1 + de * 0.08), 0.25, 1));
-      E.snap = Math.max(E.snap, 0.8);
-    }
+    if (de >= 0) elephant.cue(fall / (1 + de * 0.08) > 0.45 ? 'flinch' : 'notice');
     const R = state.rocket;
     if (reached('rocket', [0, DECK + R.lift + 2, 0]) >= 0) R.shake = Math.max(R.shake, 0.8 * fall);
   }
@@ -836,7 +815,6 @@ function uploadSteps(u) {
 function sceneUniforms(jx, jy) {
   const { u } = P.scene;
   const R = state.rocket;
-  const E = state.ele;
   const shake = still ? 0 : (Math.random() - 0.5) * 0.035 * R.shake;
   view(u);
   skyUniforms(u);
@@ -848,14 +826,22 @@ function sceneUniforms(jx, jy) {
   gl.uniform1f(u.uOrbI, state.orbI);
   gl.uniform3fv(u.uOrbCol, state.orbCol);
   gl.uniform4fv(u.uShock, shockUniforms());
-  gl.uniform4f(u.uEle, 0, E.breath, E.yaw, E.pitch);
-  gl.uniform2fv(u.uFoot, E.feet.flatMap((f) => [f.x, f.lift]));
-  gl.uniform1f(u.uTrunk, E.trunk);
-  gl.uniform1f(u.uStartle, E.startle);
-  // it rides the elephant's breathing until it lets go
-  const bob = Math.sin(E.breath) * 0.022 - E.startle * 0.10;
+  const E = elephant.out;
+  gl.uniform4fv(u.uBody, E.body);
+  gl.uniform4fv(u.uHead, E.head);
+  gl.uniform4fv(u.uEar, E.ear);
+  gl.uniform4fv(u.uTail, E.tail);
+  gl.uniform1f(u.uLid, E.lid);
+  gl.uniform3fv(u.uTrunk, E.trunk);
+  gl.uniform4fv(u.uTrunkB, E.trunkBound);
+  gl.uniform3fv(u.uLeg, E.legs);
+  gl.uniform4fv(u.uPuff, E.puffs);
+  gl.uniform1fv(u.uPuffA, E.puffDensity);
+  // the cargo moves with the back it stands on until it lets go
+  const [bx, bob, bz] = E.body;
+  const held = Math.max(0, 1 - R.lift * 1.5);
   gl.uniform1f(u.uDeck, DECK + bob);
-  gl.uniform3f(u.uRocket, R.x + shake, DECK + R.lift + bob * Math.max(0, 1 - R.lift * 4) + Math.abs(shake) * 0.3, R.z);
+  gl.uniform3f(u.uRocket, R.x + shake + bx * held, DECK + R.lift + bob * held + Math.abs(shake) * 0.3, R.z + bz * held);
   gl.uniform3fv(u.uMan, state.man);
   gl.uniform1f(u.uFire, R.fire);
   gl.uniform4f(u.uTrail, R.x, R.z, R.trail.top, R.trail.str);
@@ -954,6 +940,22 @@ function render(fade, accumulated) {
   gl.uniform1f(P.out.u.uFade, fade);
   gl.uniform1f(P.out.u.uSharp, renderScale < 0.95 ? 0.1 : 0);
   draw();
+
+  // dust, straight onto the finished picture
+  use(P.dust, null, ow, oh);
+  const d = P.dust.u;
+  view(d);
+  gl.uniform3fv(d.uCam, state.cam);
+  gl.uniform3fv(d.uOrb, state.orb);
+  gl.uniform3fv(d.uLag, state.lag);
+  gl.uniform3fv(d.uOrbCol, state.orbCol);
+  gl.uniform1f(d.uOrbI, state.orbI);
+  gl.uniform1f(d.uTime, simTime);
+  gl.uniform1f(d.uFade, fade);
+  gl.enable(gl.BLEND);
+  gl.blendFuncSeparate(gl.ONE, gl.ONE_MINUS_SRC_COLOR, gl.ZERO, gl.ONE);
+  gl.drawArrays(gl.TRIANGLES, 0, 6 * (GLSL.NDUST + GLSL.NMOTH));
+  gl.disable(gl.BLEND);
   state.prevCam = state.cam.slice();
 }
 
@@ -1009,7 +1011,17 @@ function frame(nowMs) {
   if (!wasReady) {
     if (!start) start = nowMs;
     if (still) {
-      for (let t = 0; t < still; t += 1 / 60) { simTime = t; update(1 / 60, t, 0); stepWater(1 / 60); }
+      for (let t = 0; t < still; t += 1 / 60) {
+        simTime = t;
+        while (cues.length && cues[0][1] <= t) {
+          const [what] = cues.shift();
+          if (what === 'click') elephant.click();
+          else if (what === 'launch') Object.assign(state.rocket, { mode: 'rise', t: 0 });
+          else elephant.cue(what);
+        }
+        update(1 / 60, t, 0);
+        stepWater(1 / 60);
+      }
     }
     return;
   }
