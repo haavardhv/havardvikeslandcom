@@ -10,7 +10,7 @@ Plain static files, no build step and no libraries:
 | `public/main.js` | WebGL2 engine, layout, interaction, simulation |
 | `public/shaders.js` | All GLSL: the baked set, the moving scene, water, post |
 | `public/sound.js` | Synthesized sound |
-| `public/fonts/` | Geist (SIL Open Font License), self-hosted |
+| `public/fonts/` | Instrument Serif (headline) and Geist (small text), both SIL Open Font License, self-hosted |
 | `public/still.jpg` | The scene as a photograph, shown where WebGL2 is missing |
 | `public/favicon.svg`, `public/og-image.jpg` | Tab icon and social share preview |
 

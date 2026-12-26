@@ -5,6 +5,19 @@
   font-display: swap;
 }
 
+@font-face {
+  font-family: "Instrument Serif";
+  src: url("/fonts/instrument-serif-latin.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+/* holds the same width while the real one loads */
+@font-face {
+  font-family: "Instrument Fallback";
+  src: local("Times New Roman"), local("Liberation Serif"), local("Tinos");
+  size-adjust: 86%;
+}
+
 :root {
   --ink: #05070d;
   --bone: #dfdedb;
@@ -63,26 +76,39 @@ body {
   position: fixed;
   z-index: 2;
   left: var(--edge);
+  right: var(--edge);
   bottom: var(--bottom);
   pointer-events: none;
   user-select: none;
 }
 
+/* The two halves stand on either side of the reflection. On a screen taller than
+   it is wide they close up into one line that fills the measure exactly. */
 h1 {
-  /* the S hangs, so its curve lines up with the text above; the padding keeps
-     descenders inside the box the light is painted into */
-  margin: -0.1em -0.06em -0.28em -0.11em;
-  padding: 0.1em 0.06em 0.28em;
-  font-weight: 350;
-  font-size: clamp(36px, 4.7vw, 84px);
-  line-height: 1.02;
-  letter-spacing: -0.042em;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-end;
+  margin: 0;
+  font-family: "Instrument Serif", "Instrument Fallback", serif;
+  font-weight: 400;
+  font-size: calc((100vw - 2 * var(--edge)) * 0.1135);
+  line-height: 1;
+  letter-spacing: -0.018em;
+  white-space: nowrap;
   color: var(--bone);
+}
+/* the padding keeps descenders inside the box the light is painted into; the side
+   margins hang the S and the full stop on the edges of the text above */
+h1 span { padding: 0.1em 0.06em 0.3em; margin: -0.1em -0.06em -0.3em; }
+h1 span:first-child { margin-left: -0.1em; }
+
+@media (min-aspect-ratio: 1/1) {
+  h1 { font-size: min(6.1vw, 11.5vh); }
 }
 
 /* the light in the scene falls on the type too (main.js moves --lx, --ly) */
 @supports (background-clip: text) or (-webkit-background-clip: text) {
-  h1 {
+  h1 span {
     color: transparent;
     background-color: var(--bone);
     background-image: radial-gradient(circle at var(--lx, -999px) var(--ly, -999px), #fffaf0 0, #ffe3b8 7vmax, rgba(255, 214, 160, 0) 22vmax);
@@ -91,11 +117,24 @@ h1 {
   }
 }
 
+/* where the line crosses the reflected corona, the water darkens toward the shore */
+@media (max-aspect-ratio: 1/1) {
+  body::after {
+    content: "";
+    position: fixed;
+    z-index: 1;
+    inset: auto 0 0;
+    height: calc(var(--bottom) + 20vh);
+    background: linear-gradient(transparent, rgba(5, 7, 13, 0.62) 72%);
+    pointer-events: none;
+  }
+}
+
 #sound {
   position: fixed;
   z-index: 2;
   right: calc(var(--edge) - 12px);
-  bottom: calc(var(--bottom) - 16px);
+  top: calc(var(--top) - 16px);
   padding: 16px 12px;
   border: 0;
   background: none;
@@ -110,7 +149,7 @@ h1 {
 
 /* trim the leading, so the margins are measured from the letters themselves */
 @supports (text-box: trim-both cap alphabetic) {
-  .bar span, h1, #sound { text-box: trim-both cap alphabetic; }
+  .bar span, h1 span, #sound { text-box: trim-both cap alphabetic; }
 }
 
 /* entrance: the type never waits for the scene */
@@ -121,15 +160,10 @@ h1 {
 .no-webgl body { background: var(--ink) url("/still.jpg") 50% 50% / cover no-repeat; }
 .no-webgl #scene, .no-webgl #sound { display: none; }
 
-@media (max-width: 640px) {
-  .hero { bottom: calc(var(--bottom) + 40px); }
-  #sound { right: auto; left: calc(var(--edge) - 12px); }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .bar, .hero, #sound { animation: none; }
 }
 
 @media (forced-colors: active) {
-  h1 { color: CanvasText; background: none; }
+  h1 span { color: CanvasText; background: none; }
 }

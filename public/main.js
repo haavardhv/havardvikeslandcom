@@ -33,7 +33,7 @@ function basis(cam, target) {
 
 const canvas = document.getElementById('scene');
 const soundBtn = document.getElementById('sound');
-const headline = document.querySelector('h1');
+const words = [...document.querySelectorAll('h1 span')];
 const coarse = matchMedia('(pointer: coarse)').matches;
 const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
 const root = document.documentElement;
@@ -958,12 +958,23 @@ function render(fade, accumulated) {
 }
 
 // The light falls on the type as well.
-function lightType() {
-  const [x, y] = project(state.orb);
+let typeLight = null;
+function lightType(dt) {
+  // The light cannot come nearer than the elephant, so below the shoreline the type
+  // is lit from the cursor instead.
+  const orb = project(state.orb);
+  const near = pointer.active && pointer.y < orb[1] && (still || performance.now() / 1000 - pointer.last < 9);
+  const want = near ? [pointer.x, pointer.y] : orb;
+  const k = still || !typeLight ? 1 : damp(6, dt);
+  typeLight = typeLight ? typeLight.map((c, i) => c + (want[i] - c) * k) : want;
+  const [x, y] = typeLight;
   const px = (x * state.h + state.w) / 2;
   const py = (1 - y) * state.h / 2;
-  headline.style.setProperty('--lx', `${(px - headline.offsetLeft - headline.parentElement.offsetLeft).toFixed(1)}px`);
-  headline.style.setProperty('--ly', `${(py - headline.offsetTop - headline.parentElement.offsetTop).toFixed(1)}px`);
+  const at = words.map((el) => [px - el.offsetLeft - el.offsetParent.offsetLeft, py - el.offsetTop - el.offsetParent.offsetTop]);
+  words.forEach((el, i) => {
+    el.style.setProperty('--lx', `${at[i][0].toFixed(1)}px`);
+    el.style.setProperty('--ly', `${at[i][1].toFixed(1)}px`);
+  });
 }
 
 // Dynamic resolution. Only the moving parts scale; the set and the edges it shows
@@ -1005,7 +1016,7 @@ function frame(nowMs) {
   if (still) {
     accumulated++;
     render(1, accumulated);
-    lightType();
+    lightType(1);
     root.dataset.frames = sky.done ? accumulated : 0;
     return;
   }
@@ -1019,7 +1030,7 @@ function frame(nowMs) {
   root.dataset.frames = frameNo;
   const f = clamp((nowMs - start) / 900, 0, 1);
   render(f * f * (3 - 2 * f), 0);
-  lightType();
+  lightType(dt);
   adapt(nowMs, realDt);
 }
 
