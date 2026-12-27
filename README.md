@@ -66,6 +66,10 @@ The three loops (`lake`, `wind`, `stir`) carry 0.1 s of themselves on both sides
 
 `gtcv6/` holds **Grand Theft Cappes Vei 6**, a small 3D browser game set on Cappes vei 6 in Fjellet. It is its own Cloudflare Worker with its own `wrangler.jsonc` and is meant for a subdomain. It does not touch this page. See [`gtcv6/README.md`](gtcv6/README.md).
 
+## Changing something
+
+Raise the `?v=` numbers in `public/index.html` (all to the same number) whenever a script or the stylesheet changes. `main.js` passes its own on to the files it imports, so a returning visitor's browser can never combine files from two versions. If the scene still fails to start, the page fetches everything anew and reloads once before it settles for `still.jpg`; `<html data-why>` then says why.
+
 ## Run locally
 
 ```bash

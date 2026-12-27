@@ -6,9 +6,11 @@
  * that spends its whole budget on what does move. See shaders.js.
  */
 
-import * as GLSL from './shaders.js';
-import { audio } from './sound.js';
-import { createElephant } from './elephant.js';
+// The other files are asked for with the same ?v= as this one, set in index.html. So a
+// browser that still has files of an earlier version can never mix the two.
+const version = new URL(import.meta.url).search;
+const FILES = ['./shaders.js', './sound.js', './elephant.js'].map((f) => new URL(f + version, import.meta.url).href);
+const [GLSL, { audio }, { createElephant }] = await Promise.all(FILES.map((f) => import(f)));
 
 /* ------------------------------------------------------------------ *
  *  Small vector helpers
@@ -50,15 +52,30 @@ const fixedStep = params.has('fixed'); // advance 1/60 s per frame, however long
 const substeps = clamp(Math.round(num('substeps')) || 1, 1, 60); // simulation steps per frame, for slow machines
 const lightAt = (params.get('light') || '').split(',').map(Number);
 
-function giveUp(why) {
-  root.classList.add('no-webgl');   // styles.css shows a still instead
+// It cannot be drawn: styles.css shows a still instead. When it might work a second time
+// (a damaged or outdated file, a graphics driver that reset), everything is fetched
+// anew and the page reloads, at most once in ten minutes.
+function fallBack(why, retry) {
+  root.classList.remove('ready');
+  root.classList.add('no-webgl');
+  root.dataset.why = why;
+  if (!retry) return;
+  try {
+    if (Date.now() - Number(sessionStorage.getItem('retried') || 0) < 6e5) return;
+    sessionStorage.setItem('retried', Date.now());
+  } catch { return; }                  // no memory of it: do not risk a loop
+  Promise.all([location.href, import.meta.url, ...FILES].map((f) => fetch(f, { cache: 'reload' })))
+    .then(() => location.reload(), () => {});
+}
+function giveUp(why, retry = false) {
+  fallBack(why, retry);
   throw new Error(why);
 }
 
 const gl = canvas.getContext('webgl2', { antialias: false, alpha: false, depth: false, powerPreference: 'high-performance' });
 // iOS often exposes only the half-float extension, which is all this needs
 if (!gl || !(gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float'))) giveUp('WebGL2 with float targets not available');
-canvas.addEventListener('webglcontextlost', () => { root.classList.remove('ready'); root.classList.add('no-webgl'); lost = true; });
+canvas.addEventListener('webglcontextlost', () => { lost = true; fallBack('context lost', true); });
 let lost = false;
 
 /* ------------------------------------------------------------------ *
@@ -102,7 +119,7 @@ const P = {
 
 function finishPrograms() {
   for (const [name, q] of Object.entries(P)) {
-    if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) giveUp(`${name}: ${gl.getShaderInfoLog(q.f) || gl.getShaderInfoLog(q.v) || gl.getProgramInfoLog(q.p)}`);
+    if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) giveUp(`${name}: ${gl.getShaderInfoLog(q.f) || gl.getShaderInfoLog(q.v) || gl.getProgramInfoLog(q.p)}`, true);
     const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS);
     for (let i = 0; i < n; i++) {
       const key = gl.getActiveUniform(q.p, i).name.replace('[0]', '');
