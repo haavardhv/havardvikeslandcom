@@ -22,14 +22,26 @@ precision highp float;
 precision highp int;
 `;
 
-const NOISE = `
+const HASH = `
 float hash12(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * 0.1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
 vec2 hash22(vec2 p) { vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973)); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.xx + p3.yz) * p3.zy); }
 float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
+`;
+// The values at the four corners of a lattice cell: worked out, or read from a texture
+// that holds them (NOISE_FRAG; it repeats after 256 cells).
+const CORNERS = `
+vec4 corners(vec2 i) { return vec4(hash12(i), hash12(i + vec2(1, 0)), hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1))); }
+`;
+const CORNERS_READ = `
+uniform sampler2D uNoise2;
+vec4 corners(vec2 i) { return texelFetch(uNoise2, ivec2(i) & 255, 0); }
+`;
+const SMOOTH = `
 float vnoise(vec2 p) {
   vec2 i = floor(p), f = fract(p);
   vec2 u = f * f * (3.0 - 2.0 * f);
-  return mix(mix(hash12(i), hash12(i + vec2(1, 0)), u.x), mix(hash12(i + vec2(0, 1)), hash12(i + vec2(1, 1)), u.x), u.y);
+  vec4 c = corners(i);
+  return mix(mix(c.x, c.y, u.x), mix(c.z, c.w, u.x), u.y);
 }
 float vnoise3(vec3 p) {
   vec3 i = floor(p), f = fract(p);
@@ -42,7 +54,8 @@ vec3 noised(vec2 x) {
   vec2 i = floor(x), f = fract(x);
   vec2 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
   vec2 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-  float a = hash12(i), b = hash12(i + vec2(1, 0)), c = hash12(i + vec2(0, 1)), d = hash12(i + vec2(1, 1));
+  vec4 q = corners(i);
+  float a = q.x, b = q.y, c = q.z, d = q.w;
   return vec3(a + (b - a) * u.x + (c - a) * u.y + (a - b - c + d) * u.x * u.y,
               du * (vec2(b - a, c - a) + (a - b - c + d) * u.yx));
 }
@@ -55,6 +68,15 @@ float sq(float x) { return x * x; }
 float pow5(float x) { x = clamp(x, 0.0, 1.0); return x * x * x * x * x; }
 mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
 `;
+const NOISE = HASH + CORNERS + SMOOTH, NOISE_READ = HASH + CORNERS_READ + SMOOTH;
+
+export const NOISE_FRAG = HEAD + HASH + `
+out vec4 o;
+float at(ivec2 i) { return hash12(vec2(((i + 128) & 255) - 128)); }
+void main() {
+  ivec2 i = ivec2(gl_FragCoord.xy);
+  o = vec4(at(i), at(i + ivec2(1, 0)), at(i + ivec2(0, 1)), at(i + ivec2(1, 1)));
+}`;
 
 // The air. Shared by the bake and by anything that reflects a direction the bake
 // does not cover (behind the camera). Totality: steel blue overhead, and a
@@ -623,23 +645,107 @@ void main() {
   for (int i = 0; i < 5; i++) b += vol(uScal, x + vec3(-0.1, 0.55, 0.05) / uH * (float(i) + 0.6)).g;
   o = vec4(min(glow, 60.0), exp(-a * 0.42 * 2.4), exp(-b * 0.55 * 1.7), 1.0);
 }`,
+// Is there any fire or smoke in each block of 1 x 1 x 1? Rays jump over the empty ones.
+blocks: FLUID + `
+out vec4 o;
+void main() {
+  ivec2 px = ivec2(gl_FragCoord.xy);
+  vec3 b = vec3(px.x % 9, px.y, px.x / 9);
+  int n = int(uGrid.x) / 9 + 2;                 // cells, with one more all around
+  float most = 0.0;
+  for (int z = 0; z < n; z++) for (int y = 0; y < n; y += 2) for (int x = 0; x < n; x += 2) {
+    vec3 c = b * float(n - 2) - 1.0 + vec3(x, y, z) + vec3(1.0, 1.0, 0.5);     // on the corner of four cells
+    vec2 q = vol(uScal, c).rg;
+    most = max(most, q.r + q.g);
+  }
+  o = vec4(most, 0.0, 0.0, 1.0);
+}`,
 };
 
 /* ------------------------------------------------------------------ *
- *  Everything that moves
+ *  The salt flat, baked
  * ------------------------------------------------------------------ */
 
-export const SCENE_FRAG = HEAD + `
-layout(location = 0) out vec4 fragColor;   // premultiplied colour, compressed; alpha: how much of the sky is covered
-layout(location = 1) out vec4 oMotion;     // how far this surface moved since the last frame, in display pixels; its distance
+const GROUND = `
+uniform vec4 uGroundRect;      // where the bake lies on the display
+uniform vec3 uRest;            // the camera at rest, which it is made for
+// Distance to the nearest polygon border, a random value for the cell, and the
+// direction toward that border.
+vec4 polygons(vec2 x) {
+  vec2 n = floor(x), f = fract(x), mg = vec2(0.0), mr = vec2(0.0);
+  float md = 8.0;
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = vec2(float(i), float(j));
+    vec2 r = g + 0.5 + 0.38 * (2.0 * hash22(n + g) - 1.0) - f;
+    float d = dot(r, r);
+    if (d < md) { md = d; mr = r; mg = g; }
+  }
+  md = 8.0;
+  vec2 dir = vec2(0.0);
+  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+    vec2 g = mg + vec2(float(i), float(j));
+    vec2 r = g + 0.5 + 0.38 * (2.0 * hash22(n + g) - 1.0) - f;
+    if (dot(mr - r, mr - r) > 1e-5) {
+      vec2 nd = normalize(r - mr);
+      float d = dot(0.5 * (mr + r), nd);
+      if (d < md) { md = d; dir = nd; }
+    }
+  }
+  return vec4(md, hash12(n + mg), dir);
+}
 
-uniform vec2  uRes;      // render resolution
-uniform vec2  uJitter;
-uniform vec3  uCam, uPrevCam;
-uniform vec3  uOrb;
-uniform float uOrbI;
-uniform vec3  uOrbCol;
-uniform vec4  uShock[4]; // shockwave fronts: centre x, z, radius, strength
+// What lies under the film at x, seen from a distance t with a pixel that covers fx by fz.
+// a: slope of the relief, salt, grain of the crystals; b: colour of the bed.
+void ground(vec2 x, float t, float fx, float fz, out vec4 a, out vec3 b) {
+  // the salt: polygons a metre or two across, their raised rims breaking the surface
+  float dry = smoothstep(0.44, 0.66, fbm(x * 0.12 + vec2(3.1, 7.7)));
+  float rim = 0.0, crust = 0.0, grain = 0.5;
+  vec2 rg = vec2(0.0);
+  float far = smoothstep(30.0, 9.0, t);
+  if (far > 0.0) {
+    vec2 wx = x + 0.16 * (vec2(vnoise(x * 1.7), vnoise(x * 1.7 + 31.0)) - 0.5) + 0.035 * (vec2(vnoise(x * 9.0), vnoise(x * 9.0 + 17.0)) - 0.5);
+    vec4 pl = polygons(wx * 1.15);
+    float d = pl.x / 1.15;
+    float crumb = vnoise(x * 17.0 + 3.0) + 0.6 * vnoise(rot(0.7) * x * 41.0);
+    float wdt = (0.010 + 0.026 * dry) * (0.25 + 1.0 * vnoise(x * 2.3 + 7.0) + 0.75 * crumb);
+    float fw = mix(fx, fz, 0.55);
+    // coverage of a line of width wdt under a footprint fw
+    rim = clamp((wdt - d) / (fw + 0.012) + 0.5, 0.0, 1.0) * min(1.0, wdt / (fw * 0.5 + 1e-4));
+    rim *= smoothstep(0.40, 0.72, 0.50 * dry + 0.85 * vnoise(x * 0.62 + 3.0)) * far;    // they sink and resurface
+    crust = dry * smoothstep(0.40, 0.85, vnoise(x * 2.6 + 11.0) * 0.55 + vnoise(x * 13.0) * 0.45 + 0.35 * dry - 0.12) * 0.55 * far;
+    // relief: a rounded rim, crystals on it
+    float prof = clamp(d / max(wdt, 1e-3), 0.0, 1.2);
+    float gk = 1.0 / (1.0 + sq(fz * 45.0)), gk2 = 1.0 / (1.0 + sq(fz * 100.0));
+    vec3 g1 = noised(rot(0.4) * x * 38.0), g2 = noised(rot(1.1) * x * 97.0);
+    rg = -pl.zw * prof * rim * 0.95 * (1.0 / (1.0 + sq(fz * 22.0)))
+       + (g1.yz * rot(0.4)) * 0.42 * gk + (g2.yz * rot(1.1)) * 0.34 * gk2;
+    grain = 0.5 + (g1.x - 0.5) * gk + (g2.x - 0.5) * 0.8 * gk2;
+  }
+  float bedSalt = clamp(max(rim, crust), 0.0, 1.0);
+  a = vec4(rg, bedSalt, grain);
+  b = mix(vec3(0.10, 0.098, 0.095), vec3(0.055, 0.056, 0.060), vnoise(x * 0.7)) * (0.8 + 0.4 * vnoise(x * 5.0)) * (1.0 + 1.6 * bedSalt);
+}
+`;
+
+// The bed of the lake as the resting camera sees it, a texel for every display pixel.
+export const GROUND_FRAG = HEAD + `
+layout(location = 0) out vec4 oA;
+layout(location = 1) out vec4 oB;
+uniform vec2 uJitter;
+${VIEW}${NOISE_READ}${GROUND}
+void main() {
+  vec3 rd = rayAt(gl_FragCoord.xy + uGroundRect.xy + uJitter);
+  float cosv = max(-rd.y, 1e-4), t = uRest.y / cosv, fx = 2.0 / (uOut.y * uFocal) * t;
+  vec3 b;
+  ground((uRest + rd * t).xz, t, fx, fx / max(cosv, 0.02), oA, b);
+  oB = vec4(b, 1.0);
+}`;
+
+/* ------------------------------------------------------------------ *
+ *  The elephant's shape
+ * ------------------------------------------------------------------ */
+
+const ELEPHANT = `
 // the elephant's joints, from elephant.js. It stands at the origin, facing -x.
 uniform vec4  uBody;       // offset, breath
 uniform vec4  uHead;       // yaw, pitch, roll, jaw
@@ -649,35 +755,11 @@ uniform float uLid;
 uniform vec3  uTrunk[9];
 uniform vec4  uTrunkB;     // a sphere around the trunk
 uniform vec3  uLeg[20];    // hip, elbow, knee, ankle, sole of each leg
-uniform vec4  uPuff[6];    // its breath in the cold: centre, radius
-uniform float uPuffA[6];
-uniform vec3  uRocket;   // the foot of the rocket
-uniform float uDeck;     // height of the platform it stands on
-uniform vec3  uMan;      // the traveller
-uniform float uFire;
-uniform vec4  uFlame;    // where the light of the flame comes from, and how much
-uniform sampler2D uVel, uScal, uLight;   // the simulated fire, see VOL and FLUID_FRAG
-uniform mediump sampler3D uNoise3;
-uniform float uVolume;   // 0: no fire and no smoke anywhere; below 1 the last smoke fades
 uniform int   uFrame;
-
-#define NSTEP 48
-uniform vec4 uStep[NSTEP];      // the staircase: centre of each tread
-uniform vec4 uStepQ[NSTEP];     // and its orientation, a quaternion
-uniform vec4 uStairs;           // a sphere around all of them
-const vec3 TREAD = vec3(0.46, 0.036, 0.20);
-const float TREAD_R = 0.505;
-uniform sampler2D uWater;       // r = height
-uniform vec4  uWaterRect;       // min x, min z, size, texel (uv)
-uniform float uWaterOn;
-
-${VIEW}${NOISE}${AIR}${SKY}${VOL}
 
 // A loop start the compiler cannot prove is 0, so it won't unroll or duplicate
 // the scene function at every call site (keeps compile times sane, esp. ANGLE/D3D).
 #define ZERO min(uFrame, 0)
-
-float gPx;   // the angular size of one render pixel
 
 /* ---------- distance functions ---------- */
 float smin(float a, float b, float k) { float h = max(k - abs(a - b), 0.0) / k; return min(a, b) - h * h * k * 0.25; }
@@ -874,7 +956,64 @@ vec2 mapEle(vec3 p) {
   }
   return vec2(d, mat);
 }
+`;
 
+// The same shape as a volume of distances, one layer at a time. Drawn anew every frame;
+// rays read it wherever they are not right at the skin.
+export const ELE_GRID = [72, 96, 36];
+export const ELE_FRAG = HEAD + `
+uniform float uTime, uLayer;
+${NOISE}${ELEPHANT}
+out vec4 o;
+void main() {
+  vec3 c = vec3(gl_FragCoord.xy, uLayer + 0.5) / vec3(${ELE_GRID.map((n) => n.toFixed(1)).join(', ')});
+  o = vec4(mapEle(ELE_C + ELE_B * (2.0 * c - 1.0)).x, 0.0, 0.0, 1.0);
+}`;
+
+/* ------------------------------------------------------------------ *
+ *  Everything that moves
+ * ------------------------------------------------------------------ */
+
+export const SCENE_FRAG = HEAD + `
+layout(location = 0) out vec4 fragColor;   // premultiplied colour, compressed; alpha: how much of the sky is covered
+layout(location = 1) out vec4 oMotion;     // how far this surface moved since the last frame, in display pixels; its distance
+
+uniform vec2  uRes;      // render resolution
+uniform vec2  uJitter;
+uniform vec3  uCam, uPrevCam;
+uniform vec3  uOrb;
+uniform float uOrbI;
+uniform vec3  uOrbCol;
+uniform vec4  uShock[4]; // shockwave fronts: centre x, z, radius, strength
+uniform mediump sampler3D uEle;  // distance to the elephant, see ELE_FRAG
+uniform vec4  uPuff[6];    // its breath in the cold: centre, radius
+uniform float uPuffA[6];
+uniform vec3  uRocket;   // the foot of the rocket
+uniform float uDeck;     // height of the platform it stands on
+uniform vec3  uMan;      // the traveller
+uniform float uFire;
+uniform vec4  uFlame;    // where the light of the flame comes from, and how much
+uniform sampler2D uBlocks;               // which parts of it hold anything
+uniform sampler2D uVel, uScal, uLight;   // the simulated fire, see VOL and FLUID_FRAG
+uniform mediump sampler3D uNoise3;
+uniform float uVolume;   // 0: no fire and no smoke anywhere; below 1 the last smoke fades
+
+#define NSTEP 48
+uniform vec4 uStep[NSTEP];      // the staircase: centre of each tread
+uniform vec4 uStepQ[NSTEP];     // and its orientation, a quaternion
+uniform vec4 uStairs;           // a sphere around all of them
+const vec3 TREAD = vec3(0.46, 0.036, 0.20);
+const float TREAD_R = 0.505;
+uniform sampler2D uWater;       // r = height
+uniform vec4  uWaterRect;       // min x, min z, size, texel (uv)
+uniform float uWaterOn;
+uniform sampler2D uGroundA, uGroundB;
+
+${VIEW}${NOISE_READ}${AIR}${SKY}${VOL}${GROUND}
+
+float gPx;   // the angular size of one render pixel
+
+${ELEPHANT}
 // Relief of the hide, in world units; ring/ear come from the last mapEle at p.
 // Distance between the two nearest cells: zero along the cracks of dried mud.
 float cracks(vec3 p) {
@@ -983,6 +1122,9 @@ float mapMan(vec3 p) {
 vec3 qrot(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 vec4 qinv(vec4 q) { return vec4(-q.xyz, q.w); }
 
+float nearEle(vec3 p) { return textureLod(uEle, (p - ELE_C) / ELE_B * 0.5 + 0.5, 0.0).r; }
+const float ELE_ERR = 0.10;      // half a cell's diagonal and a frame's movement: no more than this can it be wrong
+
 struct Hit { float t; float id; int k; };   // id: 0 none, 1.x elephant, 2 rocket, 3 tread, 4 traveller, 9 water
 
 Hit trace(vec3 ro, vec3 rd) {
@@ -1004,6 +1146,8 @@ Hit trace(vec3 ro, vec3 rd) {
     float t = max(s.x, 0.02), te = min(s.y, h.t);
     for (int i = ZERO; i < 120; i++) {
       if (t > te) break;
+      float far = nearEle(ro + rd * t) - ELE_ERR;
+      if (far > 0.10) { t += far * 0.82; continue; }
       vec2 m = mapEle(ro + rd * t);
       if (m.x < 0.3 * gPx * t) { h = Hit(t, m.y, 0); break; }
       t += m.x * 0.82;
@@ -1062,7 +1206,7 @@ float shadow(vec3 ro, vec3 rd, float maxt, float k, bool self) {
     float t = max(s.x, self ? 0.05 : 0.02), te = min(s.y, maxt);
     for (int i = ZERO; i < 48; i++) {
       if (t > te || res < 0.01) break;
-      float m = mapEle(ro + rd * t).x;
+      float m = self && t < 0.35 ? mapEle(ro + rd * t).x : nearEle(ro + rd * t);
       res = min(res, 0.5 + 0.5 * k * m / t);
       t += clamp(m * 0.9, 0.025, 0.6);
     }
@@ -1102,7 +1246,8 @@ vec3 orbTone(float b) {   // ember in the falloff, amber in the body, white-gold
 float orbAtt(float d) { return uOrbI * 2.2 / (0.30 + d * d * 0.60); }
 
 // The sky as a mirror sees it: the bake where it covers the direction, air elsewhere.
-vec3 mirrorSky(vec3 rd, float lod) {
+// Waves too fine to resolve spread it over an angle sp, up and down.
+vec3 mirrorSky(vec3 rd, float lod, float sp) {
   rd.y = abs(rd.y);
   vec3 v = rd * uView;
   vec3 base = vec3(0.0);
@@ -1120,8 +1265,17 @@ vec3 mirrorSky(vec3 rd, float lod) {
     base = mix(base, vec3(0.011, 0.014, 0.022), smoothstep(ridge + 0.004, ridge - 0.004, rd.y));
   }
   if (w > 0.0) {
-    vec4 A = textureLod(uSkyA, tc, lod), B = textureLod(uSkyB, tc, lod);
-    base = mix(base, skyMoving(rd, A, B), w);
+    float step1 = 0.5 * sp * uFocal * uOut.y * 0.5 / uSkyRect.w;     // between taps, on the bake
+    float low = (0.5 * uOut.y * (1.0 - uFocal * uView[2].y / length(uView[2].xz)) - uSkyRect.y) / uSkyRect.w;   // the horizon
+    vec4 A = vec4(0.0), B = vec4(0.0);
+    int n = step1 * uSkyRect.w < 0.4 ? 1 : 2;      // two taps, a level softer, look like four
+    if (n > 1) lod += 0.8;
+    for (int k = ZERO; k < n; k++) {
+      vec2 q = vec2(tc.x, tc.y + (n > 1 ? (float(k) - 0.5) * 2.0 * step1 : 0.0));
+      q.y = low + abs(q.y - low);      // below it, back up
+      A += textureLod(uSkyA, q, lod); B += textureLod(uSkyB, q, lod);
+    }
+    base = mix(base, skyMoving(rd, A / float(n), B / float(n)), w);
   }
   return base;
 }
@@ -1234,7 +1388,7 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
     float occ = 0.0, sca = 1.0;
     for (int i = ZERO; i < 5; i++) {
       float h = 0.02 + 0.13 * float(i);
-      occ += (h - mapEle(p + n0 * h).x) * sca;
+      occ += (h - (i < 1 ? mapEle(p + n0 * h).x : nearEle(p + n0 * h))) * sca;
       sca *= 0.80;
     }
     ao = clamp(1.0 - 1.25 * occ, 0.0, 1.0);
@@ -1326,8 +1480,8 @@ vec3 shadeElephant(vec3 pw, vec3 rd, float t, float id, bool first) {
     float d2 = dot(L, L);
     col += vec3(1.0, 0.62, 0.32) * alb * max(dot(nw, L * inversesqrt(d2)) + 0.1, 0.0) * ao * 0.085 / (0.12 + d2);
   }
-  if (id > 1.3 && id < 1.5) col += mirrorSky(reflect(rd, nw), 4.0) * 0.5;
-  if (id > 1.1 && id < 1.3) col += mirrorSky(reflect(rd, nw), 5.0) * (0.04 + 0.5 * pow5(1.0 - max(dot(nw, -rd), 0.0))) * ao;
+  if (id > 1.3 && id < 1.5) col += mirrorSky(reflect(rd, nw), 4.0, 0.0) * 0.5;
+  if (id > 1.1 && id < 1.3) col += mirrorSky(reflect(rd, nw), 5.0, 0.0) * (0.04 + 0.5 * pow5(1.0 - max(dot(nw, -rd), 0.0))) * ao;
   return col;
 }
 
@@ -1364,7 +1518,7 @@ vec3 shadeRocket(vec3 pw, vec3 rd, float t, bool first) {
     col += vec3(1.0, 0.64, 0.34) * (alb * max(dot(n, L), 0.0) + ggx(n, -rd, L, rough, f0)) * 0.62 / (0.10 + d2);
   }
   float fre = f0 + (1.0 - f0) * pow5(1.0 - max(dot(n, -rd), 0.0));
-  col += mirrorSky(reflect(rd, n), 5.0) * fre * 0.6;
+  col += mirrorSky(reflect(rd, n), 5.0, 0.0) * fre * 0.6;
   // the hatch stands open, and it is warm inside
   float along = dot(p, DOOR);
   if (along > 0.0 && !fin) {
@@ -1421,31 +1575,7 @@ vec3 shadeMan(vec3 pw, vec3 rd, float t, bool first) {
 }
 
 /* ---------- the salt flat ---------- */
-// Distance to the nearest polygon border, a random value for the cell, and the
-// direction toward that border.
-vec4 polygons(vec2 x) {
-  vec2 n = floor(x), f = fract(x), mg = vec2(0.0), mr = vec2(0.0);
-  float md = 8.0;
-  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-    vec2 g = vec2(float(i), float(j));
-    vec2 r = g + 0.5 + 0.38 * (2.0 * hash22(n + g) - 1.0) - f;
-    float d = dot(r, r);
-    if (d < md) { md = d; mr = r; mg = g; }
-  }
-  md = 8.0;
-  vec2 dir = vec2(0.0);
-  for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
-    vec2 g = mg + vec2(float(i), float(j));
-    vec2 r = g + 0.5 + 0.38 * (2.0 * hash22(n + g) - 1.0) - f;
-    if (dot(mr - r, mr - r) > 1e-5) {
-      vec2 nd = normalize(r - mr);
-      float d = dot(0.5 * (mr + r), nd);
-      if (d < md) { md = d; dir = nd; }
-    }
-  }
-  return vec4(md, hash12(n + mg), dir);
-}
-
+const vec2 TURN[4] = vec2[4](vec2(0.87758, 0.47943), vec2(-0.22720, 0.97385), vec2(-0.99914, 0.04158), vec2(-0.30733, -0.95160));   // cos, sin of 0.5 + 1.3 i
 // Returns the light leaving the surface itself; hands back the mirror ray and its strength.
 vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float blur) {
   float cosv = -rd.y;
@@ -1459,8 +1589,9 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
   float lost = 0.0;
   for (int i = ZERO; i < 4; i++) {
     float keep = 1.0 / (1.0 + sq(fz * fr * 0.9));
-    vec3 nd = noised(rot(0.5 + float(i) * 1.3) * x * fr + vec2(0.31, 0.17) * uTime * (0.5 + 0.35 * float(i)) + float(i) * 13.0);
-    vec2 gd = nd.yz * rot(0.5 + float(i) * 1.3);
+    mat2 turn = mat2(TURN[i].x, TURN[i].y, -TURN[i].y, TURN[i].x);
+    vec3 nd = noised(turn * x * fr + vec2(0.31, 0.17) * uTime * (0.5 + 0.35 * float(i)) + float(i) * 13.0);
+    vec2 gd = nd.yz * turn;
     g += gd * am * keep;
     lost += am * am * (1.0 - keep * keep);
     fr *= 2.17; am *= 0.72;
@@ -1484,31 +1615,14 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
     }
   }
 
-  // the salt: polygons a metre or two across, their raised rims breaking the surface
-  float dry = smoothstep(0.44, 0.66, fbm(x * 0.12 + vec2(3.1, 7.7)));
-  float rim = 0.0, crust = 0.0, grain = 0.5;
-  vec2 rg = vec2(0.0);
-  float far = smoothstep(30.0, 9.0, t);
-  if (far > 0.0) {
-    vec2 wx = x + 0.16 * (vec2(vnoise(x * 1.7), vnoise(x * 1.7 + 31.0)) - 0.5) + 0.035 * (vec2(vnoise(x * 9.0), vnoise(x * 9.0 + 17.0)) - 0.5);
-    vec4 pl = polygons(wx * 1.15);
-    float d = pl.x / 1.15;
-    float crumb = vnoise(x * 17.0 + 3.0) + 0.6 * vnoise(rot(0.7) * x * 41.0);
-    float wdt = (0.010 + 0.026 * dry) * (0.25 + 1.0 * vnoise(x * 2.3 + 7.0) + 0.75 * crumb);
-    float fw = mix(fx, fz, 0.55);
-    // coverage of a line of width wdt under a footprint fw
-    rim = clamp((wdt - d) / (fw + 0.012) + 0.5, 0.0, 1.0) * min(1.0, wdt / (fw * 0.5 + 1e-4));
-    rim *= smoothstep(0.40, 0.72, 0.50 * dry + 0.85 * vnoise(x * 0.62 + 3.0)) * far;    // they sink and resurface
-    crust = dry * smoothstep(0.40, 0.85, vnoise(x * 2.6 + 11.0) * 0.55 + vnoise(x * 13.0) * 0.45 + 0.35 * dry - 0.12) * 0.55 * far;
-    // relief: a rounded rim, crystals on it
-    float prof = clamp(d / max(wdt, 1e-3), 0.0, 1.2);
-    float gk = 1.0 / (1.0 + sq(fz * 45.0)), gk2 = 1.0 / (1.0 + sq(fz * 100.0));
-    vec3 g1 = noised(rot(0.4) * x * 38.0), g2 = noised(rot(1.1) * x * 97.0);
-    rg = -pl.zw * prof * rim * 0.95 * (1.0 / (1.0 + sq(fz * 22.0)))
-       + (g1.yz * rot(0.4)) * 0.42 * gk + (g2.yz * rot(1.1)) * 0.34 * gk2;
-    grain = 0.5 + (g1.x - 0.5) * gk + (g2.x - 0.5) * 0.8 * gk2;
-  }
-  float bedSalt = clamp(max(rim, crust), 0.0, 1.0);
+  // the bed under the film never changes: see GROUND_FRAG
+  vec2 gc = (pixelOf((p - uRest) * uView) - uGroundRect.xy) / uGroundRect.zw;
+  vec4 ga;
+  vec3 gb;
+  if (min(gc.x, gc.y) < 0.0 || max(gc.x, gc.y) > 1.0) ground(x, t, fx, fz, ga, gb);     // only while the camera glides in
+  else { ga = textureLod(uGroundA, gc, 0.0); gb = textureLod(uGroundB, gc, 0.0).rgb; }
+  vec2 rg = ga.xy;
+  float bedSalt = ga.z, grain = ga.w;
   float salt = bedSalt * 0.10;     // nearly all of it lies under the film
 
   vec3 n = normalize(vec3(-g.x, 1.0, -g.y));
@@ -1527,10 +1641,10 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
   float sh = at > 0.006 ? shadow(p + vec3(0.0, 0.004, 0.0), L, dl - 0.05, 12.0, false) : 1.0;
   // contact: the sky is hidden right under feet
   float ao = 1.0;
-  if (abs(p.x - ELE_C.x) < 2.6 && abs(p.z) < 1.4) ao = clamp(0.35 + 2.2 * mapEle(p + vec3(0.0, 0.05, 0.0)).x, 0.0, 1.0);
+  if (abs(p.x - ELE_C.x) < 2.6 && abs(p.z) < 1.4) ao = clamp(0.35 + 2.2 * nearEle(p + vec3(0.0, 0.05, 0.0)), 0.0, 1.0);
   vec3 ns = normalize(vec3(-rg.x, 1.0, -rg.y) + vec3(-g.x, 0.0, -g.y));
   // under the film the bed is grey salt; where it is dry, white
-  vec3 bed = mix(vec3(0.10, 0.098, 0.095), vec3(0.055, 0.056, 0.060), vnoise(x * 0.7)) * (0.8 + 0.4 * vnoise(x * 5.0)) * (1.0 + 1.6 * bedSalt);
+  vec3 bed = gb;
   vec3 alb = mix(bed, vec3(0.50, 0.49, 0.48) * (0.25 + 1.2 * grain), salt);
   float caustic = 1.0 + clamp(-lap * 26.0, -0.75, 3.0) * (1.0 - salt);
   vec3 nn = mix(vec3(0.0, 1.0, 0.0), ns, salt);
@@ -1611,21 +1725,36 @@ float fire(inout vec3 col, vec3 ro, vec3 rd, float tmax, int steps) {
     t += jit * wide;
     vec2 ph = fract(uTime * 5.0 + vec2(0.0, 0.5));
     float blend = abs(2.0 * ph.x - 1.0);
+    // Flow and light change slowly along the ray: every other sample reads them. In the
+    // mirror, broken up by the waves, a simpler smoke will do.
+    bool plain = steps < 50, even = false;
+    vec3 v = vec3(0.0), L = vec3(0.0);
+    if (plain) fine *= 1.3;
+    vec3 inv = 1.0 / rd;
     for (int i = ZERO; i < steps; i++) {
       if (t > te || thr < 0.015) break;
       if (t > coreT) { acc += thr * core; core = vec3(0.0); }
       vec3 p = ro + rd * t, c = (p - BOX_MIN) / h;
+      vec3 b = floor(p - BOX_MIN);
+      ivec3 bi = clamp(ivec3(b), ivec3(0), ivec3(8, 15, 7));
+      if (texelFetch(uBlocks, ivec2(bi.x + 9 * bi.z, bi.y), 0).r < 0.0015) {     // nothing here: on to the next block
+        vec3 out3 = (BOX_MIN + b + step(0.0, rd) - ro) * inv;
+        t = max(t, min(out3.x, min(out3.y, out3.z))) + (0.05 + 0.95 * jit) * fine;
+        dt = fine; even = false;
+        continue;
+      }
       vec2 s = vol(uScal, c).rg;
-      if (s.r + s.g < 0.006) { dt = wide; t += dt; continue; }
+      if (s.r + s.g < 0.006) { dt = wide; t += dt; even = false; continue; }
       if (dt > fine * 1.01) { t -= dt - fine; dt = fine; t = max(t, b.x); p = ro + rd * t; c = (p - BOX_MIN) / h; }
       // Finer than the cells: eddies that ride on the simulated flow. Two copies, each
       // carried for a moment and faded out before it is stretched too far.
-      vec3 v = vol(uVel, c).xyz * 0.2;
+      even = !even;
+      if (even) v = vol(uVel, c).xyz * 0.2;
       vec4 n0 = textureLod(uNoise3, 0.46 * TILT * (p - v * (ph.x - 0.5)), 0.0), n1 = textureLod(uNoise3, 0.46 * TILT * (p - v * (ph.y - 0.5)) + 0.37, 0.0);
       vec4 n = (mix(n0, n1, blend) - 0.5) * 2.0 * (0.30 + 0.70 * smoothstep(0.1, 1.2, length(v)));
-      s = vol(uScal, c + n.xyz * mix(0.9, 2.0, smoothstep(0.05, 0.4, s.r))).rg;
+      if (!plain) s = vol(uScal, c + n.xyz * mix(0.9, 2.0, smoothstep(0.05, 0.4, s.r))).rg;
       float T = clamp(s.r * (1.0 + 0.75 * n.w), 0.0, 1.0), S = max(s.g * (1.0 + 0.45 * n.w) - 0.02, 0.0) * (1.0 - smoothstep(0.10, 0.45, T));
-      vec3 L = vol(uLight, c + n.xyz * 1.6).rgb;
+      if (even) L = vol(uLight, c + n.xyz * 1.6).rgb;
       // soot glows and hides what is behind it; the hotter, the more of it
       float kf = 5.5 * smoothstep(0.08, 0.42, T), ks = 2.4 * S * uVolume;
       float k = kf + ks;
@@ -1669,10 +1798,12 @@ void veil(inout vec3 col, inout float through, vec3 ro, vec3 rd, float tmax, flo
   if (t < 0.0 || t > tmax) return;
   vec3 p = ro + rd * t;
   if (p.y < 0.0) return;
+  float most = amount * exp(-p.y / top) * smoothstep(0.0, 0.25, p.y) * smoothstep(0.0, 2.5, tmax - t);
+  if (most < 0.001) return;
   vec2 q = vec2(p.x + uTime * (0.16 + 0.05 * seed), p.y * 2.4 - uTime * 0.02) * size + seed * 17.0;
   q += 0.9 * vec2(vnoise(q * 0.7 + uTime * 0.03), vnoise(q * 0.7 + 9.0));
   float n = vnoise(q) * 0.55 + vnoise(q * 2.3 + vec2(uTime * 0.06, 0.0)) * 0.30 + vnoise(q * 5.3) * 0.15;
-  float op = amount * smoothstep(0.32, 0.72, n) * exp(-p.y / top) * smoothstep(0.0, 0.25, p.y) * smoothstep(0.0, 2.5, tmax - t);
+  float op = most * smoothstep(0.32, 0.72, n);
   if (op < 0.001) return;
   float at = orbAtt(length(p - uOrb));
   vec3 lum = mistCol(rd, uSun) * 1.35 + orbTone(at) * at * 0.030;
@@ -1709,6 +1840,7 @@ void main() {
   vec3 rd0 = rd;
   float blur = 0.0, wetT = 0.0;
   vec2 mv = vec2(0.0);
+  vec3 glow = vec3(0.0);
 
   // one code path for the view ray and its reflection
   for (int b = ZERO; b < 2; b++) {
@@ -1716,6 +1848,7 @@ void main() {
     Hit h = trace(ro, rd);
     if (first) t0 = h.t;
     vec3 fx = orbGlow(ro, rd, h.t);
+    if (first) glow = fx;
     vec3 c = vec3(0.0);
     vec3 p = ro + rd * h.t;
     if (h.id > 8.0) {
@@ -1738,10 +1871,7 @@ void main() {
       // waves too fine to resolve stretch the reflection vertically
       float sp = min(blur * 2.6, 0.10);
       float lod = clamp(log2(1.0 + sp * uOut.y * uFocal * 0.16), 0.0, 5.0);
-      for (int k = 0; k < 4; k++) {
-        vec3 r2 = rd; r2.y = abs(r2.y + (float(k) - 1.5) * 0.5 * sp) + 1e-4;
-        c += 0.25 * mirrorSky(r2, lod);
-      }
+      c = mirrorSky(rd, lod, sp);
     }
     if (h.id > 0.5) {
       c += lit(-rd, first) * S.keep;
@@ -1760,18 +1890,20 @@ void main() {
   }
   // the air in between. Over open sky it counts as cover, so the set sinks into it too.
   float f = mist(uCam, rd0, t0);
-  vec3 glow = orbGlow(uCam, rd0, t0);
   col = mix(col - glow, mistCol(rd0, uSun), f) + glow;
   if (cover < 0.5) cover = f;
   // back to front: a wisp of high cloud, curtains behind it, its breath, curtains before it
   float th = 1.0;
   if (cover < 0.9 && rd0.y > 0.0) {
     vec3 cp = uCam + rd0 * (90.0 / -rd0.z);
+    float where = smoothstep(2.0, 9.0, cp.y) * smoothstep(40.0, 20.0, cp.y);
+    if (where > 0.002) {
     vec2 cq = vec2(cp.x * 0.035 + uTime * 0.012, cp.y * 0.16) + 0.8 * vec2(vnoise(cp.xy * vec2(0.05, 0.12) + uTime * 0.01), vnoise(cp.xy * vec2(0.04, 0.15) + 5.0));
     float cn = vnoise(cq) * 0.5 + vnoise(cq * vec2(2.2, 3.1) + 3.0) * 0.32 + vnoise(cq * vec2(5.0, 8.0)) * 0.18;
-    float op = 0.30 * smoothstep(0.40, 0.76, cn) * smoothstep(2.0, 9.0, cp.y) * smoothstep(40.0, 20.0, cp.y);
+    float op = 0.30 * smoothstep(0.40, 0.76, cn) * where;
     col = mix(col, mistCol(rd0, uSun) * 1.1, op);
     th *= 1.0 - op;
+    }
   }
   for (int i = ZERO; i < 4; i++) {
     if (i == 2) {

@@ -107,6 +107,9 @@ function program(frag, vertex) {
 
 const P = {
   bake: program(GLSL.BAKE_FRAG),
+  noise: program(GLSL.NOISE_FRAG),
+  ground: program(GLSL.GROUND_FRAG),
+  ele: program(GLSL.ELE_FRAG),
   scene: program(GLSL.SCENE_FRAG),
   sim: program(GLSL.SIM_FRAG),
   taa: program(GLSL.TAA_FRAG),
@@ -141,7 +144,7 @@ function finishPrograms() {
 
 // Fixed texture units, so nothing needs rebinding between passes.
 const UNIT = { uWater: 0, uSkyA: 1, uSkyB: 2, uImg: 3, uCur: 3, uHist: 4, uBloom: 5, uMotion: 6, uShaft: 7, uPrev: 0,
-  uVel: 9, uScal: 10, uLight: 11, uNoise3: 8, uHatV: 11, uHatS: 12, uCurl: 13, uPress: 14, uDiv: 15 };
+  uVel: 9, uScal: 10, uLight: 11, uNoise3: 8, uHatV: 11, uHatS: 12, uCurl: 13, uPress: 14, uDiv: 15, uEle: 12, uGroundA: 13, uGroundB: 14, uNoise2: 15, uBlocks: 4 };
 const SCRATCH = 8;
 
 function texture(w, h, internal, format, filter) {
@@ -195,6 +198,8 @@ function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % 
 const fire = createFire({ gl, frags: GLSL.FLUID_FRAG, program, target, use, bind, draw, unit: UNIT, finish, parallel });
 if (params.has('fluid')) fire.detail(num('fluid'));
 
+let noise2 = null;
+
 // Small eddies for the smoke: a cube of tiling noise, four different ones in its channels.
 function initNoise() {
   const N = 32, data = new Uint8Array(N * N * N * 4), f = new Float32Array(N * N * N);
@@ -219,6 +224,14 @@ function initNoise() {
   gl.bindTexture(gl.TEXTURE_3D, gl.createTexture());
   gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, N, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
   for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR);
+  // the lattice behind the flat noise, worked out once
+  const lat = target(256, 256, { filter: gl.NEAREST });
+  use(P.noise, lat.fb, 256, 256);
+  draw();
+  noise2 = lat.tex;
+  gl.deleteFramebuffer(lat.fb);
+  gl.deleteProgram(P.noise.p);
+  delete P.noise;
   // stand-ins until something burns
   for (const u of ['uVel', 'uScal', 'uLight']) bind(UNIT[u], texture(2, 2, gl.RGBA16F, gl.RGBA, gl.LINEAR));
 }
@@ -430,15 +443,19 @@ function view(u) {
 // Only the part of the display above the horizon is kept, texel for pixel.
 // Reflections off flat water always land inside it, because the camera looks up.
 function startBake() {
-  if (sky) free(sky.t);
+  if (sky) { free(sky.t); free(sky.ground.t); }
   const { ww } = basis(state.cam, state.target);
   const horizon = 0.5 * state.oh * (1 - state.focal * ww[1] / Math.hypot(ww[0], ww[2]));
   const y0 = Math.max(0, Math.floor(horizon) - 3);
   const h = state.oh - y0;
   const levels = Math.floor(Math.log2(Math.max(state.ow, h))) + 1;
+  // and the lake bed below it, with a rim for the drift of the camera
+  const mx = Math.ceil(state.ow * 0.05), my = Math.ceil(state.oh * 0.05);
+  const bed = [-mx, -my, state.ow + 2 * mx, y0 + 3 + my];
   sky = {
+    ground: { t: target(bed[2], bed[3], { count: 2 }), rect: bed },
     t: target(state.ow, h, { count: 2, filter: gl.LINEAR_MIPMAP_LINEAR }),
-    rect: [0, y0, state.ow, h], levels, sample: 0, y: 0, band: Math.ceil(h / 20), ready: false, done: false,
+    rect: [0, y0, state.ow, h], levels, sample: 0, y: 0, most: 1e9, band: Math.ceil(h / 20), ready: false, done: false,
   };
 }
 
@@ -449,33 +466,50 @@ function mipmaps() {
   gl.generateMipmap(gl.TEXTURE_2D);
 }
 
+// The next draw joins the running average of the samples so far.
+function average(u) {
+  const k = sky.sample + 1;
+  gl.uniform2f(u.uJitter, halton(k, 2) - 0.5, halton(k, 3) - 0.5);
+  if (k === 1) return;
+  gl.enable(gl.BLEND);
+  gl.blendColor(0, 0, 0, 1 / k);
+  gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
+}
+
 // Render the next few rows of the set, sized to what this GPU can do in a frame.
 function bakeStep(dt) {
   if (sky.done) return;
-  const goal = sky.ready ? 1 / 58 : 1 / 28;   // hurry behind the curtain, then stay out of the way
+  if (sky.y >= sky.rect[3]) { bakeGround(); return; }
+  // hurry behind the curtain, then stay out of the way: more only until a frame comes late
   if (still) sky.band = sky.rect[3];
-  else if (dt > 0) sky.band = Math.round(clamp(sky.band * clamp(goal / dt, 0.6, sky.ready ? 1.1 : 1.4), 8, sky.rect[3]));
+  else if (!sky.ready) { if (dt > 0) sky.band = Math.round(clamp(sky.band * clamp(1 / 28 / dt, 0.6, 1.4), 8, sky.rect[3])); }
+  else if (dt > pace.beat * (pace.every + 0.5)) sky.most = sky.band = Math.max(8, Math.round(sky.band * 0.6));
+  else sky.band = Math.min(sky.most, sky.rect[3], sky.band + 1);
   const { u } = P.bake;
   use(P.bake, sky.t.fb, sky.rect[2], sky.rect[3]);
   view(u);
-  gl.uniform2f(u.uJitter, halton(sky.sample + 1, 2) - 0.5, halton(sky.sample + 1, 3) - 0.5);
   gl.enable(gl.SCISSOR_TEST);
   gl.scissor(0, sky.y, sky.rect[2], sky.band);
-  if (sky.sample > 0) {
-    // running average of the samples so far
-    gl.enable(gl.BLEND);
-    gl.blendColor(0, 0, 0, 1 / (sky.sample + 1));
-    gl.blendFunc(gl.CONSTANT_ALPHA, gl.ONE_MINUS_CONSTANT_ALPHA);
-  }
+  average(u);
   draw();
   gl.disable(gl.BLEND);
   gl.disable(gl.SCISSOR_TEST);
   sky.y += sky.band;
-  if (sky.y < sky.rect[3]) return;
+}
+
+function bakeGround() {
+  const { t, rect } = sky.ground, { u } = P.ground;
+  use(P.ground, t.fb, rect[2], rect[3]);
+  view(u);
+  gl.uniform4f(u.uGroundRect, ...rect);
+  gl.uniform3f(u.uRest, ...EYE);
+  bind(UNIT.uNoise2, noise2);
+  average(u);
+  draw();
+  gl.disable(gl.BLEND);
   sky.y = 0;
   sky.sample++;
   if (sky.sample >= BAKE_SAMPLES) sky.done = true;
-  if (sky.done) frameTimes = [];
   if (sky.sample === 1 || sky.done) mipmaps();
   if (!sky.ready) reveal();
 }
@@ -631,11 +665,10 @@ canvas.addEventListener('pointerdown', (e) => {
  * ------------------------------------------------------------------ */
 
 let start = 0;
-let last = 0;
+let last = 0;               // when the last frame was drawn
+let lastBeat = 0;           // and when the display last asked for one
 let simTime = 0;
 let frameNo = 0;
-let frameTimes = [];
-let lastScaleChange = 0;
 let maxScale = 1;            // lowered once a scale has proved too slow
 const minScale = coarse ? 0.4 : 0.5;
 const motion = reduceMotion ? 0.35 : 1;
@@ -692,12 +725,15 @@ function update(dt, t, now) {
   const HOVER = 2.4;   // it lights and cuts its engine this far above the platform
   if (R.mode === 'rise') {
     const p = Math.min(1, R.t / 2.6);
+    if (R.t > 0.4) {        // a little at a time, so that nothing is left to set up when it ignites
+      if (!params.has('fluid')) fire.detail(Math.min(2, (coarse || renderScale < 0.62 ? 1 : 0) + heavy));
+      fire.warm(state.sun);
+    }
     R.lift = HOVER * p * p * (3 - 2 * p);
     if (p >= 1 && (fire.settled || R.t > 9)) {      // it waits for its fire to be compiled
       R.mode = 'launch';
       R.t = 0;
       audio.launch();
-      if (!params.has('fluid')) fire.detail(Math.min(2, (coarse || renderScale < 0.62 ? 1 : 0) + heavy));
       shocks.push({ o: [0, DECK + 2, 0], water: false, age: 0, str: 1, hit: new Set(['rocket']) });
     }
   } else if (R.mode === 'launch') {
@@ -880,6 +916,50 @@ function uploadSteps(u) {
   gl.uniform4f(u.uStairs, 0, 4.5, 0, reach + TREAD_R);
 }
 
+function elephantUniforms(u, E) {
+  gl.uniform4fv(u.uBody, E.body);
+  gl.uniform4fv(u.uHead, E.head);
+  gl.uniform4fv(u.uEar, E.ear);
+  gl.uniform4fv(u.uTail, E.tail);
+  gl.uniform1f(u.uLid, E.lid);
+  gl.uniform3fv(u.uTrunk, E.trunk);
+  gl.uniform4fv(u.uTrunkB, E.trunkBound);
+  gl.uniform3fv(u.uLeg, E.legs);
+  gl.uniform1f(u.uTime, simTime);
+  gl.uniform1i(u.uFrame, frameNo);
+}
+
+// The elephant as a volume of distances: most of what the scene asks of it is then one
+// read of a texture. One framebuffer per layer.
+let body = null;
+function initBody() {
+  const [w, h, d] = GLSL.ELE_GRID;
+  const tex = gl.createTexture();
+  gl.activeTexture(gl.TEXTURE0 + UNIT.uEle);
+  gl.bindTexture(gl.TEXTURE_3D, tex);
+  gl.texStorage3D(gl.TEXTURE_3D, 1, gl.R16F, w, h, d);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR);
+  for (const k of [gl.TEXTURE_WRAP_S, gl.TEXTURE_WRAP_T, gl.TEXTURE_WRAP_R]) gl.texParameteri(gl.TEXTURE_3D, k, gl.CLAMP_TO_EDGE);
+  body = { tex, full: false, layers: Array.from({ length: d }, (_, z) => {
+    const fb = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, tex, 0, z);
+    return fb;
+  }) };
+}
+function drawBody() {
+  const [w, h] = GLSL.ELE_GRID;
+  use(P.ele, body.layers[0], w, h);
+  elephantUniforms(P.ele.u, elephant.out);
+  body.layers.forEach((fb, z) => {
+    if (body.full && (z + frameNo) % 2) return;       // half of it per frame: it moves little in one
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+    gl.uniform1f(P.ele.u.uLayer, z);
+    draw();
+  });
+  body.full = !still;
+}
+
 function sceneUniforms(jx, jy) {
   const { u } = P.scene;
   const R = state.rocket;
@@ -895,14 +975,7 @@ function sceneUniforms(jx, jy) {
   gl.uniform3fv(u.uOrbCol, state.orbCol);
   gl.uniform4fv(u.uShock, shockUniforms());
   const E = elephant.out;
-  gl.uniform4fv(u.uBody, E.body);
-  gl.uniform4fv(u.uHead, E.head);
-  gl.uniform4fv(u.uEar, E.ear);
-  gl.uniform4fv(u.uTail, E.tail);
-  gl.uniform1f(u.uLid, E.lid);
-  gl.uniform3fv(u.uTrunk, E.trunk);
-  gl.uniform4fv(u.uTrunkB, E.trunkBound);
-  gl.uniform3fv(u.uLeg, E.legs);
+  elephantUniforms(u, E);
   gl.uniform4fv(u.uPuff, E.puffs);
   gl.uniform1fv(u.uPuffA, E.puffDensity);
   // the cargo moves with the back it stands on until it lets go
@@ -914,8 +987,9 @@ function sceneUniforms(jx, jy) {
   gl.uniform1f(u.uFire, R.fire);
   gl.uniform4f(u.uFlame, R.x, Math.max(DECK + R.lift - 1.1, DECK + 0.7), R.z, R.glow > 0.002 ? R.glow : 0);
   fire.uniforms(u);
-  gl.uniform1i(u.uFrame, frameNo);
   gl.uniform1f(u.uWaterOn, 1);
+  gl.uniform4f(u.uGroundRect, ...sky.ground.rect);
+  gl.uniform3f(u.uRest, ...EYE);
   gl.uniform4f(u.uWaterRect, WATER.minX, WATER.minZ, WATER.size, 1 / SIM);
   uploadSteps(u);
 }
@@ -937,6 +1011,10 @@ function render(fade, accumulated) {
   bind(UNIT.uSkyA, sky.t.tex);
   bind(UNIT.uSkyB, sky.t.tex2);
 
+  drawBody();
+  bind(UNIT.uGroundA, sky.ground.t.tex);
+  bind(UNIT.uNoise2, noise2);     // the fire uses these units too
+  bind(UNIT.uGroundB, sky.ground.t.tex2);
   use(P.scene, post.scene.fb, rw, rh);
   sceneUniforms(jx, jy);
   draw();
@@ -1047,24 +1125,50 @@ function lightType(dt) {
   });
 }
 
-// Dynamic resolution. Only the moving parts scale; the set and the edges it shows
-// through stay at display resolution.
+// Even pacing matters more than the number of frames. The display's own rhythm is measured,
+// and on fast ones every second or fourth beat is used, for 60 to 80 frames a second that
+// all last equally long.
+const pace = { beat: 1 / 60, seen: [], every: 1, count: 0 };
+function onBeat(dt) {
+  if (dt > 0 && dt < 0.1) pace.seen.push(dt);
+  if (pace.seen.length >= 40) {
+    // the short ones, where nothing was missed; if all are long it is this page that is slow
+    pace.beat = clamp(pace.seen.sort((a, b) => a - b)[8], 1 / 250, 1 / 59);
+    pace.every = Math.max(1, Math.floor(1 / 60 / pace.beat + 0.1));
+    pace.seen = [];
+  }
+  pace.count = dt > pace.beat * 1.5 ? 0 : pace.count + 1;      // late already: go now
+  return pace.count % pace.every === 0;
+}
+
+// Dynamic resolution. Only the moving parts scale; the set and the edges it shows through
+// stay at display resolution. What counts is how many frames came late: when some do it
+// steps down and remembers, so it does not hunt back and forth.
+let late = 0, frames = 0, beforeFire = 0, resized = false, retryAt = 0, patience = 20000;
 function adapt(nowMs, realDt) {
   if (pinnedScale || still) return;
-  if (!sky.done && realDt < 0.035) return;     // the bake is using part of the frame
-  frameTimes.push(realDt);
-  if (frameTimes.length < 14) return;
-  const typical = frameTimes.sort((a, b) => a - b)[7];
-  frameTimes = [];
-  // slower than 50 fps: step down, and remember, so it does not hunt back and forth
-  if (sky.done && !fire.active && typical > 1 / 46) maxScale = Math.max(minScale, Math.min(maxScale, renderScale * 0.93));
-  const next = clamp(renderScale * clamp(Math.sqrt((1 / 50) / typical), 0.6, 1.12), minScale, maxScale);
-  const settled = nowMs - start > 6000;
-  if (Math.abs(next - renderScale) > (settled ? 0.1 : 0.04) && nowMs - lastScaleChange > (settled ? 4000 : 400)) {
-    renderScale = next;
-    lastScaleChange = nowMs;
-    sizeScene();
+  const isLate = realDt > pace.beat * (pace.every + 0.5);
+  if (resized || realDt > 0.25) { resized = false; return; }     // new targets, or the page was away
+  if (!sky.done && sky.band > 8) return;       // the bake gives way first, see bakeStep
+  if (fire.active && !beforeFire) beforeFire = renderScale;
+  frames++;
+  if (isLate) late++;
+  let next = renderScale;
+  if (frames >= 20 && late >= frames * 0.12 || late >= 5) {
+    next = Math.max(minScale, renderScale * (late > frames * 0.5 ? 0.78 : 0.88));
+    if (!fire.active) { maxScale = next; retryAt = nowMs + patience; patience *= 2; }
+  } else if (frames < 90) return;
+  else if (late === 0 && !fire.active && nowMs > retryAt) {
+    if (maxScale < 1) maxScale = Math.min(1, maxScale * 1.1);      // it may only have been busy for a while
+    next = Math.min(maxScale, renderScale * 1.08);
+    retryAt = nowMs + 1000;
   }
+  if (!fire.active && beforeFire) { next = Math.min(maxScale, beforeFire); beforeFire = 0; }
+  frames = late = 0;
+  if (Math.abs(next - renderScale) < 0.015) return;
+  renderScale = next;
+  sizeScene();
+  resized = true;
 }
 
 // ?still: simulates up to that moment, a few steps per frame so the browser stays responsive
@@ -1090,6 +1194,9 @@ let heavy = 0, slow = 0;   // whether the fire was too much for this machine: a 
 function frame(nowMs) {
   if (lost) return;
   requestAnimationFrame(frame);
+  const beat = lastBeat ? (nowMs - lastBeat) / 1000 : 0;
+  lastBeat = nowMs;
+  if (!onBeat(beat) && sky.ready && !still) return;
   const realDt = last ? (nowMs - last) / 1000 : 0;
   last = nowMs;
   const wasReady = sky.ready;
@@ -1131,6 +1238,7 @@ function begin() {
   finishPrograms();
   initWater();
   initNoise();
+  initBody();
   if (still) fire.prepare(true); else setTimeout(() => fire.prepare(), 2500);
   if (lightAt.length === 2) {
     [pointer.x, pointer.y] = toUv(lightAt[0] * window.innerWidth, lightAt[1] * window.innerHeight);

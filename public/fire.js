@@ -22,22 +22,27 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
   function allocate() {
     const [nx, ny, nz, row] = GRIDS[want];
     if (g && g.want === want) return;
-    if (g) for (const t of [g.vel, ...g.hat, ...g.now, g.curl, ...g.press, g.div, ...g.light]) { gl.deleteTexture(t.tex); if (t.tex2) gl.deleteTexture(t.tex2); gl.deleteFramebuffer(t.fb); }
+    if (g) for (const t of [g.vel, ...g.hat, ...g.now, g.curl, ...g.press, g.div, ...g.light, g.blocks]) { gl.deleteTexture(t.tex); if (t.tex2) gl.deleteTexture(t.tex2); gl.deleteFramebuffer(t.fb); }
     const rows = Math.ceil(nz / row), w = nx * row, h = ny * rows;
     const two = { internal: gl.RG16F, format: gl.RG };
     g = {
       want, w, h, grid: [nx, ny, nz], tiles: [row, rows], h1: BOX[0] / nx,
       vel: make(w, h), hat: [make(w, h, { count: 2 })], now: [make(w, h, { count: 2 }), make(w, h, { count: 2 })],
       curl: make(w, h), press: [make(w, h, two), make(w, h, two)], div: make(w, h, two), light: [make(w, h), make(w, h)],
+      blocks: make(BOX[0] * BOX[2], BOX[1], { filter: gl.NEAREST }),
     };
   }
 
   function start() {
     allocate();
-    gl.clearColor(0, 0, 0, 0);
-    for (const t of [g.vel, ...g.now, ...g.light]) { gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
-    for (const t of g.press) { pass(P.walls, t); draw(); }
+    clear();
+    warmed = 0;
     acc = 0;
+  }
+  function clear() {
+    gl.clearColor(0, 0, 0, 0);
+    for (const t of [g.vel, ...g.now, ...g.light, g.blocks]) { gl.bindFramebuffer(gl.FRAMEBUFFER, t.fb); gl.clear(gl.COLOR_BUFFER_BIT); }
+    for (const t of g.press) { pass(P.walls, t); draw(); }
   }
 
   function pass(q, to) {
@@ -48,15 +53,18 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
   }
   const swap = (pair) => pair.reverse();
 
-  function step(dt, sun) {
+  // One step in time, as stages that follow each other.
+  const stages = [(dt) => {
     seed = (seed + 0.618034) % 1;
     time += dt;
-    const { vel, hat: [hat], now, curl, press, div, light } = g;
+    const { vel, now, curl } = g;
     bind(unit.uVel, vel.tex);
     bind(unit.uScal, now[0].tex2);
     pass(P.curl, curl); draw();
-    pass(P.advect, hat); gl.uniform1f(P.advect.u.uDt, dt); draw();
-
+  }, (dt) => {
+    pass(P.advect, g.hat[0]); gl.uniform1f(P.advect.u.uDt, dt); draw();
+  }, (dt) => {
+    const { hat: [hat], now, curl, press } = g;
     bind(unit.uHatV, hat.tex); bind(unit.uHatS, hat.tex2); bind(unit.uCurl, curl.tex); bind(unit.uPress, press[0].tex);
     pass(P.force, now[1]);
     const { u } = P.force;
@@ -68,8 +76,9 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
     gl.uniform4f(u.uGust, sway(23, 41), sway(29, 37), 0, 0);
     draw();
     swap(now);
+  }, () => {
+    const { now, div, press } = g;
     bind(unit.uVel, now[0].tex); bind(unit.uScal, now[0].tex2);
-
     pass(P.div, div); draw();
     bind(unit.uDiv, div.tex);
     for (let i = 0; i < PASSES; i++) {
@@ -78,15 +87,23 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
       draw();
       swap(press);
     }
+  }, () => {
+    const { vel, press } = g;
     bind(unit.uPress, press[0].tex);
     pass(P.project, vel); draw();
-
+  }, (dt, sun) => {
+    const { light } = g;
     bind(unit.uLight, light[0].tex);
     pass(P.light, light[1]);
     gl.uniform3fv(P.light.u.uSunDir, sun);
     draw();
     swap(light);
-  }
+  }, () => {
+    pass(P.blocks, g.blocks);
+    gl.viewport(0, 0, g.blocks.w, g.blocks.h);
+    draw();
+  }];
+  let warmed = 0;
 
   return {
     // compiled once the page is up; until then a launch simply has less to show
@@ -107,6 +124,17 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
     get active() { return ready && !!g && quiet < LINGER; },
     // level of detail, 0 the finest; taken up at the next ignition
     detail(i) { want = i; },
+    // Memory and shaders are ready only after their first use, which takes a moment: called
+    // each frame before an ignition, this does it piece by piece, in still air.
+    warm(sun) {
+      if (!ready || quiet < LINGER || warmed > stages.length) return;
+      if (warmed === 0) { allocate(); clear(); } else {
+        bind(unit.uVel, g.now[0].tex); bind(unit.uScal, g.now[0].tex2);
+        jet[3] = 0;
+        stages[warmed - 1](1 / 60, sun);
+      }
+      warmed++;
+    },
     burn(x, y, z, thrust) {
       jet[0] = x; jet[1] = y; jet[2] = z; jet[3] = thrust;
     },
@@ -117,7 +145,7 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
       if (quiet >= LINGER) return;
       acc += dt;
       if (acc < 1 / 75) return;
-      step(Math.min(acc, 1 / 30), sun);
+      for (const s of stages) s(Math.min(acc, 1 / 30), sun);
       acc = 0;
     },
     // hands the volume to a shader that includes VOL
@@ -126,7 +154,7 @@ export function createFire({ gl, frags, program, target, use, bind, draw, unit, 
       gl.uniform1f(u.uVolume, on ? Math.min(1, (LINGER - quiet) / 5) : 0);   // the last haze fades out
       gl.uniform3fv(u.uGrid, on ? g.grid : [2, 2, 2]);
       gl.uniform2fv(u.uTiles, on ? g.tiles : [1, 2]);
-      if (on) { bind(unit.uVel, g.vel.tex); bind(unit.uScal, g.now[0].tex2); bind(unit.uLight, g.light[0].tex); }
+      if (on) { bind(unit.uVel, g.vel.tex); bind(unit.uScal, g.now[0].tex2); bind(unit.uLight, g.light[0].tex); bind(unit.uBlocks, g.blocks.tex); }
     },
   };
 }
