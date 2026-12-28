@@ -270,7 +270,7 @@ const DECK = 6.57;                  // height of the platform, as in shaders.js
 const HATCH = [0.6, 2.62, 0.8];     // direction the hatch faces (x, z) and its height above the deck
 const EYE = [0, 0.8, 30];           // where the camera comes to rest
 const HORIZON = -0.25;              // of the frame, -1 bottom .. 1 top
-const DISC = 0.535;                  // where the eclipse stands, so that it frames the rocket
+const DISC = (params.get('eclipse') || '0.64,0.52').split(',').map(Number);   // where the eclipse stands: from the middle, in half heights
 
 const state = {
   cam: EYE.slice(),
@@ -340,7 +340,7 @@ const elephant = createElephant({
  *  Layout and the baked set
  * ------------------------------------------------------------------ */
 
-const SUN_R = 0.103;       // as in shaders.js
+const SUN_R = 0.020;       // as in shaders.js
 const maxOut = coarse ? 3.1e6 : 6.4e6;     // most display pixels ever filled
 const firstBudget = coarse ? 0.9e6 : 2.2e6; // scene pixels to start from, before adapting
 const BAKE_SAMPLES = num('bake') || (coarse ? 12 : 24);
@@ -364,8 +364,9 @@ function layout() {
   state.focal = 2.8 * Math.min(1, aspect / 0.485);
   state.fwd = norm([0, -HORIZON / 2.8, -1]);
   placeCamera([0, 0, 0]);
-  const { ww, vv } = basis(state.cam, state.target);
-  state.sun = norm(ww.map((c, i) => c * 2.8 + vv[i] * DISC));
+  const { ww, uu, vv } = basis(state.cam, state.target);
+  const side = Math.sign(DISC[0]) * Math.min(Math.abs(DISC[0]), 0.58 * aspect * 2.8 / state.focal);   // stays in a narrow frame
+  state.sun = norm(ww.map((c, i) => c * 2.8 + uu[i] * side + vv[i] * DISC[1]));
   startBake();
 }
 
@@ -552,7 +553,7 @@ canvas.addEventListener('pointerdown', (e) => {
 
   // a click on the eclipse: the diamond ring, the last sliver of sun on the limb
   const sp = project([state.cam[0] + state.sun[0] * 1000, state.cam[1] + state.sun[1] * 1000, state.cam[2] + state.sun[2] * 1000]);
-  if (!target && Math.hypot(sp[0] - pointer.x, sp[1] - pointer.y) < SUN_R * state.focal * 1.25) {
+  if (!target && Math.hypot(sp[0] - pointer.x, sp[1] - pointer.y) < SUN_R * state.focal * 1.8) {
     const ang = Math.PI * 0.25 + (Math.random() - 0.5) * 1.4;
     state.diamond = { dir: [Math.cos(ang), Math.sin(ang)], t: 0, w: 0, rate: 1.3 };
   }
@@ -626,12 +627,12 @@ function update(dt, t, now) {
 
   // the camera: a slow glide in at the start, then a lean with the pointer
   const intro = reduceMotion ? 0 : (1 - clamp(t / 7.5, 0, 1)) ** 4;
-  const lean = reduceMotion || idle ? [0, 0] : [pointer.x * 0.85, pointer.y * 0.16];
+  const lean = reduceMotion || idle ? [0, 0] : [pointer.x * 0.42, pointer.y * 0.08];
   for (let i = 0; i < 2; i++) {
     state.pan[i] += (lean[i] - state.pan[i]) * damp(1.6, dt);
     if (Math.abs(lean[i] - state.pan[i]) < 2e-4) state.pan[i] = lean[i];   // come fully to rest
   }
-  placeCamera([state.pan[0] - 3.2 * intro, state.pan[1] + 0.25 * intro, 5 * intro]);
+  placeCamera([state.pan[0] - 1.6 * intro, state.pan[1] + 0.12 * intro, 2.5 * intro]);
   state.expo = 1 + 1.6 * Math.exp(-t * 1.5);
 
   // the elephant has a mind of its own; the rocket is the one thing it always minds

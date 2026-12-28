@@ -59,7 +59,7 @@ mat2 rot(float a) { float c = cos(a), s = sin(a); return mat2(c, s, -s, c); }
 // does not cover (behind the camera). Totality: steel blue overhead, and a
 // 360-degree sunset where the shadow of the moon ends.
 const AIR = `
-const float SUN_R = 0.103;
+const float SUN_R = 0.020;
 const vec3 COR_COL = vec3(0.93, 0.955, 1.0);
 vec3 air(vec3 rd, vec3 sun) {
   float y = max(rd.y, 0.0);
@@ -130,14 +130,14 @@ vec3 skyMoving(vec3 rd, vec4 A, vec4 B) {
     vec2 bd = uDiamond.xy, tn = vec2(-bd.y, bd.x);
     vec2 q = s - bd * SUN_R;
     float d2 = dot(q, q);
-    float g = 70.0 * pow(1.0 + d2 / 1.4e-5, -1.5) + 3.6 * pow(1.0 + d2 / 2.6e-4, -1.5) + 0.030 / (1.0 + d2 / 3.0e-3);
+    float g = 70.0 * pow(1.0 + d2 / 0.8e-5, -1.5) + 3.6 * pow(1.0 + d2 / 1.0e-4, -1.5) + 0.030 / (1.0 + d2 / 3.0e-3);
     // thin diffraction spikes, the way a stopped-down lens draws them
     vec2 qa = abs(q);
     g += 1.4 * (exp(-qa.y * 1800.0 - qa.x * 60.0) + exp(-qa.x * 1800.0 - qa.y * 60.0));
     for (int k = 0; k < 4; k++) {
       float o = (float(k) - 1.5) * 0.11 + (k > 1 ? 0.12 : -0.12);
       vec2 bq = s - (bd * cos(o) + tn * sin(o)) * SUN_R;
-      g += (6.0 - 1.2 * abs(float(k) - 1.5)) / (1.0 + dot(bq, bq) / 2.4e-6);
+      g += (6.0 - 1.2 * abs(float(k) - 1.5)) / (1.0 + dot(bq, bq) / 0.9e-6);
     }
     col += vec3(1.0, 0.97, 0.92) * dia * g * mix(1.0, 0.15, B.a);
   }
@@ -170,7 +170,7 @@ vec3 corona(vec2 n, float r) {
   float s2 = max(1.0 - c * c, 1e-3);
   float L = r / s2;
   float inner = 0.85 * pow(r, -11.0);
-  float outer = 0.34 * pow(r, -3.6) + 0.050 * pow(r, -2.2);
+  float outer = 0.34 * pow(r, -3.2) + 0.085 * pow(r, -1.75);
 
   // threads lean toward the equator as they climb
   float lean = (1.0 - 1.0 / r) * 0.42 * c * dot(n, eq);
@@ -283,9 +283,9 @@ float eroded(vec2 p, int oct) {
   }
   return a;
 }
-// two walls opening onto the eclipse
+// two walls, open behind the elephant
 float rangeEnv(float az) {
-  float u = az - atan(uSun.x, -uSun.z);
+  float u = az - atan(uView[2].x, -uView[2].z);
   return 0.16 + 0.62 * smoothstep(0.10, 0.44, -u) + 0.50 * smoothstep(0.13, 0.50, u) + 0.20 * exp(-sq((u + 0.27) / 0.07));
 }
 float height(vec2 p, int oct) {
@@ -925,7 +925,7 @@ vec3 ambient(vec3 n) {
 // The corona is a ring, not a point: light wraps in from every side of the disc.
 vec3 ringDir(vec3 n) {
   vec3 tg = n - uSun * dot(n, uSun);
-  return normalize(uSun + tg / max(length(tg), 1e-3) * SUN_R * 1.7);
+  return normalize(uSun + tg / max(length(tg), 1e-3) * 0.175);
 }
 
 vec3 rayPoint(vec3 ro, vec3 rd, vec3 p) {   // distance to the ray, distance along it

@@ -1,6 +1,6 @@
 # havardvikesland.com
 
-A "something great is coming" page: one scene (a traveller with a suitcase at the foot of a floating staircase, which winds up around a colossal long-legged elephant to the open hatch of the rocket on its back, framed by a total eclipse over a flooded salt flat). A small light shows the way up the stairs until the cursor takes it over. There are no instructions on the page: what reacts, and how, is left to be discovered.
+A "something great is coming" page: one scene (a traveller with a suitcase at the foot of a floating staircase, which winds up around a colossal long-legged elephant to the open hatch of the rocket on its back, on a flooded salt flat under a small, distant total eclipse). A small light shows the way up the stairs until the cursor takes it over. There are no instructions on the page: what reacts, and how, is left to be discovered.
 
 Plain static files, no build step and no libraries:
 
@@ -41,6 +41,7 @@ Debug URL options:
 | `?still=9` | Simulates to 9 s, freezes, and accumulates a clean still |
 | `?still=12&cue=click@10,click@11` | Plays events into the still: `click`, `launch`, or a state such as `flinch`, each `@` a second |
 | `?light=0.43,0.6` | Puts the light at that fraction of the window |
+| `?eclipse=0.64,0.52` | Puts the eclipse that far from the middle, in half heights (right, up) |
 | `?bake=8` | Samples per pixel for the set |
 | `?fixed`, `?substeps=N` | 1/60 s per simulation step whatever the frame rate; N steps per frame (for slow machines) |
 
