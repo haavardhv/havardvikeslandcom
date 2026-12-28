@@ -120,10 +120,10 @@ export const audio = {
     const tone = this.tone = ctx.createBiquadFilter();
     tone.type = 'lowpass';
     tone.Q.value = 0.4;
-    tone.frequency.value = 500;
+    tone.frequency.value = 680;
     tone.connect(pad).connect(duck);
-    duck.connect(gain(0.13, this.dry));
-    duck.connect(gain(0.15, this.wet));
+    duck.connect(gain(0.24, this.dry));
+    duck.connect(gain(0.28, this.wet));
 
     // a warm wave: every partial, falling off faster than a sawtooth
     const n = 18, im = new Float32Array(n);
@@ -178,7 +178,7 @@ export const audio = {
       // it opens up in tone as well as in width
       this.tone.frequency.setValueCurveAtTime(Float32Array.from({ length: N }, (_, i) => {
         const w = travel(4, i / (N - 1));
-        return 480 * 3.1 ** (w < 1 ? w : 2 - w);
+        return 680 * 3.1 ** (w < 1 ? w : 2 - w);
       }), t, BREATH - 0.02);
       this.breath++;
       this.nextBreath = t + BREATH;
@@ -196,12 +196,12 @@ export const audio = {
     if (name === 'stir') s.connect(this.swishG);
     else {
       const g = gain(0);
-      g.gain.setTargetAtTime(name === 'lake' ? 0.22 : 0.40, ctx.currentTime, 1.5);
+      g.gain.setTargetAtTime(name === 'lake' ? 0.22 : 0.58, ctx.currentTime, 1.5);
       if (name === 'wind') {      // gusts: slow, never quite the same
         for (const f of [0.043, 0.071]) {
           const l = ctx.createOscillator();
           l.frequency.value = f;
-          l.connect(gain(0.09)).connect(g.gain);
+          l.connect(gain(0.13)).connect(g.gain);
           l.start();
         }
       }
