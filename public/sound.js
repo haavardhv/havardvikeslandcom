@@ -5,7 +5,7 @@
  *  - a place: recordings of a still lake and of wind over open land
  *  - a pad: five voices, each many slightly detuned oscillators, that start close
  *    together, glide apart and close again. Every breath lands on another chord.
- *  - events: recordings (an elephant, a launch, something heavy in water), all heard
+ *  - events: recordings (an elephant, something heavy in water) and the rocket, all heard
  *    from a distance through the same reverb, so they belong to the same place.
  */
 
@@ -46,7 +46,8 @@ export function padCents(v, breath, k) {
 // The loops carry 0.1 s of themselves on both sides, so padding by the codec is not heard.
 const FILES = {
   lake: { loop: 38 }, wind: { loop: 35 }, stir: { loop: 13 },
-  trumpet: {}, launch: {}, plunge: {}, step: {},
+  trumpet: {}, plunge: {}, step: {},
+  roar: { loop: 11 }, rumble: { loop: 12 }, ignite: {},
 };
 
 export const audio = {
@@ -78,6 +79,17 @@ export const audio = {
     this.place = gain(1, this.dry);
     this.swishG = gain(0, this.dry);
     this.swishG.connect(gain(0.25, this.wet));
+    // the rocket: a roar that the air dulls with distance, and a rumble that carries
+    const air = this.air = ctx.createBiquadFilter();
+    air.type = 'lowpass';
+    air.Q.value = 0.3;
+    air.frequency.value = 9000;
+    this.roarG = gain(0);
+    this.roarG.connect(air).connect(this.dry);
+    air.connect(gain(0.30, this.wet));
+    this.rumbleG = gain(0, this.dry);
+    this.rumbleG.connect(gain(0.55, this.wet));
+    this.engines = [];
     this.ready = Promise.all(Object.keys(FILES).map((name) => fetch(`/audio/${name}.mp3`)
       .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(r.status)))
       .then((b) => new Promise((ok, no) => ctx.decodeAudioData(b, ok, no)))
@@ -194,6 +206,7 @@ export const audio = {
     s.loopStart = 0.1;
     s.loopEnd = 0.1 + FILES[name].loop;
     if (name === 'stir') s.connect(this.swishG);
+    else if (name === 'roar' || name === 'rumble') { s.connect(this[name + 'G']); this.engines.push(s); }
     else {
       const g = gain(0);
       g.gain.setTargetAtTime(name === 'lake' ? 0.22 : 0.58, ctx.currentTime, 1.5);
@@ -291,7 +304,23 @@ export const audio = {
   },
   launch() {
     if (!this.on || !this.ctx) return;
-    this.play('launch', { gain: 0.7, rate: 0.92, far: 0.35 });
-    this.duck(0.3, 9);
+    this.play('ignite', { gain: 0.80, far: 0.6, dark: 12000 });
+    this.duck(0.35, 8);
+  },
+  // Follows the engine: thrust 0 .. 1, height above the platform, speed upward.
+  engine(thrust, height, speed) {
+    if (!this.on || !this.ctx || !this.engines) return;
+    const now = this.ctx.currentTime;
+    if (now - (this.engineAt || 0) < 0.05 && now >= (this.engineAt || 0)) return;
+    this.engineAt = now;
+    const h = Math.max(height, 0), gone = thrust <= 0 && h > 20;
+    // cut at the platform it stops at once; far up it is the distance that takes it away
+    const tau = gone ? 2.6 : thrust > 0 ? 0.09 : 0.16;
+    this.roarG.gain.setTargetAtTime(0.62 * thrust / (1 + (h / 16) ** 1.5), now, gone ? 1.2 : tau);
+    this.rumbleG.gain.setTargetAtTime(0.60 * thrust ** 0.7 / (1 + (h / 45) ** 1.4), now, tau);
+    this.air.frequency.setTargetAtTime(Math.max(500, 11000 / (1 + (h / 11) ** 1.4)), now, 0.1);
+    // moving away it drops in pitch, coming down it rises (Doppler)
+    const pitch = Math.min(1.12, Math.max(0.74, 1 / (1 + speed / 70)));
+    for (const s of this.engines) s.playbackRate.setTargetAtTime(pitch, now, 0.12);
   },
 };

@@ -9,8 +9,8 @@
 // The other files are asked for with the same ?v= as this one, set in index.html. So a
 // browser that still has files of an earlier version can never mix the two.
 const version = new URL(import.meta.url).search;
-const FILES = ['./shaders.js', './sound.js', './elephant.js'].map((f) => new URL(f + version, import.meta.url).href);
-const [GLSL, { audio }, { createElephant }] = await Promise.all(FILES.map((f) => import(f)));
+const FILES = ['./shaders.js', './sound.js', './elephant.js', './fire.js'].map((f) => new URL(f + version, import.meta.url).href);
+const [GLSL, { audio }, { createElephant }, { createFire }] = await Promise.all(FILES.map((f) => import(f)));
 
 /* ------------------------------------------------------------------ *
  *  Small vector helpers
@@ -117,14 +117,20 @@ const P = {
   out: program(GLSL.OUT_FRAG),
 };
 
+// looks up the uniforms; returns what went wrong, if anything
+function finish(name, q) {
+  if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) return `${name}: ${gl.getShaderInfoLog(q.f) || gl.getShaderInfoLog(q.v) || gl.getProgramInfoLog(q.p)}`;
+  const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS);
+  for (let i = 0; i < n; i++) {
+    const key = gl.getActiveUniform(q.p, i).name.replace('[0]', '');
+    q.u[key] = gl.getUniformLocation(q.p, key);
+  }
+  return '';
+}
 function finishPrograms() {
   for (const [name, q] of Object.entries(P)) {
-    if (!gl.getProgramParameter(q.p, gl.LINK_STATUS)) giveUp(`${name}: ${gl.getShaderInfoLog(q.f) || gl.getShaderInfoLog(q.v) || gl.getProgramInfoLog(q.p)}`, true);
-    const n = gl.getProgramParameter(q.p, gl.ACTIVE_UNIFORMS);
-    for (let i = 0; i < n; i++) {
-      const key = gl.getActiveUniform(q.p, i).name.replace('[0]', '');
-      q.u[key] = gl.getUniformLocation(q.p, key);
-    }
+    const bad = finish(name, q);
+    if (bad) giveUp(bad, true);
   }
   gl.bindVertexArray(gl.createVertexArray());
 }
@@ -134,7 +140,8 @@ function finishPrograms() {
  * ------------------------------------------------------------------ */
 
 // Fixed texture units, so nothing needs rebinding between passes.
-const UNIT = { uWater: 0, uSkyA: 1, uSkyB: 2, uImg: 3, uCur: 3, uHist: 4, uBloom: 5, uMotion: 6, uShaft: 7, uPrev: 0 };
+const UNIT = { uWater: 0, uSkyA: 1, uSkyB: 2, uImg: 3, uCur: 3, uHist: 4, uBloom: 5, uMotion: 6, uShaft: 7, uPrev: 0,
+  uVel: 9, uScal: 10, uLight: 11, uNoise3: 8, uHatV: 11, uHatS: 12, uCurl: 13, uPress: 14, uDiv: 15 };
 const SCRATCH = 8;
 
 function texture(w, h, internal, format, filter) {
@@ -180,6 +187,41 @@ const draw = () => gl.drawArrays(gl.TRIANGLES, 0, 3);
 
 // Low-discrepancy sub-pixel offsets.
 function halton(i, b) { let f = 1, r = 0; while (i > 0) { f /= b; r += f * (i % b); i = Math.floor(i / b); } return r; }
+
+/* ------------------------------------------------------------------ *
+ *  Fire: see fire.js
+ * ------------------------------------------------------------------ */
+
+const fire = createFire({ gl, frags: GLSL.FLUID_FRAG, program, target, use, bind, draw, unit: UNIT, finish, parallel });
+if (params.has('fluid')) fire.detail(num('fluid'));
+
+// Small eddies for the smoke: a cube of tiling noise, four different ones in its channels.
+function initNoise() {
+  const N = 32, data = new Uint8Array(N * N * N * 4), f = new Float32Array(N * N * N);
+  const lattice = new Float32Array(4096);
+  for (let c = 0; c < 4; c++) {
+    f.fill(0);
+    let lo = 9, hi = -9;
+    for (const [n, amp] of [[4, 1], [8, 0.6], [16, 0.36]]) {
+      for (let i = 0; i < n ** 3; i++) lattice[i] = Math.random();
+      const s = n / N, at = (x, y, z) => lattice[(z % n) * n * n + (y % n) * n + (x % n)];
+      for (let z = 0, i = 0; z < N; z++) for (let y = 0; y < N; y++) for (let x = 0; x < N; x++, i++) {
+        const [X, Y, Z] = [x * s, y * s, z * s], [a, b, d] = [X, Y, Z].map(Math.floor);
+        const [u, v, w] = [X - a, Y - b, Z - d].map((k) => k * k * (3 - 2 * k));
+        const row = (yy, zz) => at(a, yy, zz) * (1 - u) + at(a + 1, yy, zz) * u;
+        f[i] += amp * ((row(b, d) * (1 - v) + row(b + 1, d) * v) * (1 - w) + (row(b, d + 1) * (1 - v) + row(b + 1, d + 1) * v) * w);
+      }
+    }
+    for (const v of f) { lo = Math.min(lo, v); hi = Math.max(hi, v); }
+    for (let i = 0; i < f.length; i++) data[i * 4 + c] = 255 * (f[i] - lo) / (hi - lo);
+  }
+  gl.activeTexture(gl.TEXTURE0 + UNIT.uNoise3);
+  gl.bindTexture(gl.TEXTURE_3D, gl.createTexture());
+  gl.texImage3D(gl.TEXTURE_3D, 0, gl.RGBA8, N, N, N, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+  for (const k of [gl.TEXTURE_MIN_FILTER, gl.TEXTURE_MAG_FILTER]) gl.texParameteri(gl.TEXTURE_3D, k, gl.LINEAR);
+  // stand-ins until something burns
+  for (const u of ['uVel', 'uScal', 'uLight']) bind(UNIT[u], texture(2, 2, gl.RGBA16F, gl.RGBA, gl.LINEAR));
+}
 
 /* ------------------------------------------------------------------ *
  *  Water: a wave simulation, ping-ponging two float textures
@@ -283,7 +325,7 @@ const state = {
   orbI: 0,
   orbCol: [1, 0.8, 0.6],
   lag: [4.2, 0.9, 3.6],   // follows the light, slower
-  rocket: { x: 0, z: 0, lift: 0, fire: 0, mode: 'idle', t: 0, shake: 0, trail: { age: 0, top: 0, str: 0 } },
+  rocket: { x: 0, z: 0, lift: 0, fire: 0, mode: 'idle', t: 0, shake: 0, glow: 0 },
   man: [0, 0, 0],
   flare: 0,
   expo: 1,
@@ -645,28 +687,25 @@ function update(dt, t, now) {
   // the rocket: idle, rise, gone, return
   const R = state.rocket;
   R.t += dt;
+  const liftBefore = R.lift;
   R.shake *= Math.exp(-dt * 5);
-  const T = R.trail;
-  if (T.str > 0) {
-    T.age += dt;
-    if (R.mode === 'launch') T.top = Math.max(T.top, DECK + Math.min(R.lift, 45));
-    else T.str = Math.max(0, T.str - dt / 16);
-  }
   const HOVER = 2.4;   // it lights and cuts its engine this far above the platform
   if (R.mode === 'rise') {
     const p = Math.min(1, R.t / 2.6);
     R.lift = HOVER * p * p * (3 - 2 * p);
-    if (p >= 1) {
+    if (p >= 1 && (fire.settled || R.t > 9)) {      // it waits for its fire to be compiled
       R.mode = 'launch';
       R.t = 0;
-      R.trail = { age: 0, top: 0, str: 1 };
       audio.launch();
+      if (!params.has('fluid')) fire.detail(Math.min(2, (coarse || renderScale < 0.62 ? 1 : 0) + heavy));
       shocks.push({ o: [0, DECK + 2, 0], water: false, age: 0, str: 1, hit: new Set(['rocket']) });
     }
   } else if (R.mode === 'launch') {
-    R.fire = Math.min(1, R.t / 0.12);
-    R.shake = Math.max(R.shake, R.t < 0.5 ? 1 : 0);
-    R.lift = HOVER + Math.max(0, R.t - 0.25) ** 2 * 1.1;
+    // It catches, comes up to full thrust, and only then does something this heavy move
+    R.fire = Math.min(1, 0.45 * Math.min(1, R.t / 0.08) + 0.55 * clamp((R.t - 0.25) / 0.7, 0, 1));
+    R.shake = Math.max(R.shake, R.t < 1.3 ? 0.8 : 0.35 * Math.exp(1.3 - R.t));
+    const up = Math.max(0, R.t - 0.85);
+    R.lift = HOVER + 0.40 * up ** 2 + 0.085 * up ** 3;
     if (R.lift > 60) { R.mode = 'gone'; R.t = 0; }
   } else if (R.mode === 'gone') {
     R.fire = 0;
@@ -690,6 +729,17 @@ function update(dt, t, now) {
     D.w = Math.min(1, D.w);
     if (D.t > 8) { D.t = -1; D.w = 0; }
   }
+
+  // the light it throws flickers, and lingers a moment in the hot gas
+  const flicker = 1 + 0.13 * Math.sin(t * 47) * Math.sin(t * 31.3) + 0.09 * Math.sin(t * 83 + 2) + 0.06 * Math.sin(t * 19.7);
+  R.glow += (R.fire * flicker - R.glow) * damp(R.fire > 0 ? 40 : 3, dt);
+  // and the blast roughens the water below
+  if (R.fire > 0 && R.lift < 9 && Math.random() < dt * 26) {
+    const a = Math.random() * 7, d = 0.8 + Math.random() * 2.6;
+    addDrop(Math.cos(a) * d, Math.sin(a) * d, Math.cos(a) * (d + 0.3), Math.sin(a) * (d + 0.3), 0.3, -0.035 * R.fire / (1 + R.lift * 0.2));
+  }
+  fire.burn(R.x, DECK + R.lift, R.z, R.fire);
+  audio.engine(R.fire, R.lift, (R.lift - liftBefore) / Math.max(dt, 1e-3));
 
   // a meteor every so often
   const M = state.meteor;
@@ -862,8 +912,8 @@ function sceneUniforms(jx, jy) {
   gl.uniform3f(u.uRocket, R.x + shake + bx * held, DECK + R.lift + bob * held + Math.abs(shake) * 0.3, R.z + bz * held);
   gl.uniform3fv(u.uMan, state.man);
   gl.uniform1f(u.uFire, R.fire);
-  gl.uniform4f(u.uTrail, R.x, R.z, R.trail.top, R.trail.str);
-  gl.uniform1f(u.uTrailAge, R.trail.age);
+  gl.uniform4f(u.uFlame, R.x, Math.max(DECK + R.lift - 1.1, DECK + 0.7), R.z, R.glow > 0.002 ? R.glow : 0);
+  fire.uniforms(u);
   gl.uniform1i(u.uFrame, frameNo);
   gl.uniform1f(u.uWaterOn, 1);
   gl.uniform4f(u.uWaterRect, WATER.minX, WATER.minZ, WATER.size, 1 / SIM);
@@ -1007,7 +1057,7 @@ function adapt(nowMs, realDt) {
   const typical = frameTimes.sort((a, b) => a - b)[7];
   frameTimes = [];
   // slower than 50 fps: step down, and remember, so it does not hunt back and forth
-  if (sky.done && typical > 1 / 46) maxScale = Math.max(minScale, Math.min(maxScale, renderScale * 0.93));
+  if (sky.done && !fire.active && typical > 1 / 46) maxScale = Math.max(minScale, Math.min(maxScale, renderScale * 0.93));
   const next = clamp(renderScale * clamp(Math.sqrt((1 / 50) / typical), 0.6, 1.12), minScale, maxScale);
   const settled = nowMs - start > 6000;
   if (Math.abs(next - renderScale) > (settled ? 0.1 : 0.04) && nowMs - lastScaleChange > (settled ? 4000 : 400)) {
@@ -1017,7 +1067,26 @@ function adapt(nowMs, realDt) {
   }
 }
 
+// ?still: simulates up to that moment, a few steps per frame so the browser stays responsive
+let ahead = 0;
+function forward(n) {
+  for (; n > 0 && ahead < still; n--, ahead += 1 / 60) {
+    simTime = ahead;
+    while (cues.length && cues[0][1] <= ahead) {
+      const [what] = cues.shift();
+      if (what === 'click') elephant.click();
+      else if (what === 'launch') Object.assign(state.rocket, { mode: 'rise', t: 0 });
+      else if (what === 'land') Object.assign(state.rocket, { mode: 'land', t: 0 });
+      else elephant.cue(what);
+    }
+    update(1 / 60, ahead, 0);
+    stepWater(1 / 60);
+    fire.update(1 / 60, state.sun);
+  }
+}
+
 let accumulated = 0;
+let heavy = 0, slow = 0;   // whether the fire was too much for this machine: a coarser one next time
 function frame(nowMs) {
   if (lost) return;
   requestAnimationFrame(frame);
@@ -1028,19 +1097,10 @@ function frame(nowMs) {
   if (!sky.ready) return;
   if (!wasReady) {
     if (!start) start = nowMs;
-    if (still) {
-      for (let t = 0; t < still; t += 1 / 60) {
-        simTime = t;
-        while (cues.length && cues[0][1] <= t) {
-          const [what] = cues.shift();
-          if (what === 'click') elephant.click();
-          else if (what === 'launch') Object.assign(state.rocket, { mode: 'rise', t: 0 });
-          else elephant.cue(what);
-        }
-        update(1 / 60, t, 0);
-        stepWater(1 / 60);
-      }
-    }
+    return;
+  }
+  if (still && ahead < still) {
+    forward(8);
     return;
   }
   if (still) {
@@ -1055,6 +1115,7 @@ function frame(nowMs) {
     simTime += dt;
     update(dt, simTime, nowMs / 1000);
     stepWater(dt);
+    fire.update(dt, state.sun);
   }
   frameNo++;
   root.dataset.frames = frameNo;
@@ -1062,11 +1123,15 @@ function frame(nowMs) {
   render(f * f * (3 - 2 * f), 0);
   lightType(dt);
   adapt(nowMs, realDt);
+  slow = fire.active ? slow * 0.97 + (realDt > 1 / 32 ? 0.03 : 0) : 0;
+  if (slow > 0.6) { heavy = Math.min(2, heavy + 1); slow = -1; }
 }
 
 function begin() {
   finishPrograms();
   initWater();
+  initNoise();
+  if (still) fire.prepare(true); else setTimeout(() => fire.prepare(), 2500);
   if (lightAt.length === 2) {
     [pointer.x, pointer.y] = toUv(lightAt[0] * window.innerWidth, lightAt[1] * window.innerHeight);
     pointer.active = true;

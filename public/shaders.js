@@ -5,6 +5,7 @@
  *          resolution and supersampled over the following frames
  *   SCENE  everything that moves: elephant, slabs, rocket, water, lights
  *   SIM    the wave equation for the water
+ *   FLUID  the fire and smoke of the rocket, simulated in three dimensions
  *   TAA    jittered scene samples -> display resolution
  *   BLOOM  a small mip pyramid
  *   OUT    composite over the baked set, tone curve, grain
@@ -406,6 +407,225 @@ void main() {
 }`;
 
 /* ------------------------------------------------------------------ *
+ *  Fire: a fluid simulation in three dimensions
+ * ------------------------------------------------------------------ */
+
+// A box of air around the elephant, cut into cells. WebGL2 cannot draw into all layers
+// of a 3D texture at once, so the layers lie side by side in a flat one ("atlas").
+const VOL = `
+const vec3 BOX_MIN = vec3(-4.5, 0.0, -4.0), BOX_SIZE = vec3(9.0, 16.0, 8.0);   // as in fire.js
+uniform vec3 uGrid;     // cells along x, y, z
+uniform vec2 uTiles;    // layers per row and column of the atlas
+const mat3 TILT = mat3(0.36, 0.48, -0.80, -0.80, 0.60, 0.0, 0.48, 0.64, 0.60);   // turns the noise off the axes, so its lattice does not show
+vec4 vol(sampler2D s, vec3 c) {     // c in cells; centres lie at .5
+  c = clamp(c, vec3(0.5), uGrid - 0.5);
+  float z = c.z - 0.5, k = floor(z), k1 = min(k + 1.0, uGrid.z - 1.0);
+  vec2 size = uTiles * uGrid.xy;
+  vec4 a = textureLod(s, (vec2(mod(k, uTiles.x), floor(k / uTiles.x)) * uGrid.xy + c.xy) / size, 0.0);
+  vec4 b = textureLod(s, (vec2(mod(k1, uTiles.x), floor(k1 / uTiles.x)) * uGrid.xy + c.xy) / size, 0.0);
+  return mix(a, b, z - k);
+}
+`;
+
+const FLUID = HEAD + VOL + `
+// Velocity sits on the faces between cells (x on the left one, y below, z behind), heat
+// and pressure in the middle. Kept in one place, ripples one cell wide would go unseen.
+uniform sampler2D uVel;     // xyz: world units per second
+uniform sampler2D uScal;    // r: heat (0 .. 1), g: smoke
+uniform float uH, uDt, uTime;
+ivec3 cell() {
+  ivec2 g = ivec2(uGrid.xy), p = ivec2(gl_FragCoord.xy), t = p / g;
+  return ivec3(p - t * g, t.x + t.y * int(uTiles.x));
+}
+vec4 at(sampler2D s, ivec3 c) {
+  c = clamp(c, ivec3(0), ivec3(uGrid) - 1);
+  int w = int(uTiles.x);
+  return texelFetch(s, ivec2(c.z % w, c.z / w) * ivec2(uGrid.xy) + c.xy, 0);
+}
+vec3 world(ivec3 c) { return BOX_MIN + (vec3(c) + 0.5) * uH; }
+vec3 flow(sampler2D s, vec3 c) { return vec3(vol(s, c + vec3(0.5, 0.0, 0.0)).x, vol(s, c + vec3(0.0, 0.5, 0.0)).y, vol(s, c + vec3(0.0, 0.0, 0.5)).z); }
+// where the gas at c came from (dir -1) or goes to (dir 1), in cells
+vec3 follow(vec3 c, float dir) {
+  float k = dir * uDt / uH;
+  return c + k * flow(uVel, c + 0.5 * k * flow(uVel, c));
+}
+vec3 face(ivec3 c, int i) { return vec3(c) + (i == 0 ? vec3(0.0, 0.5, 0.5) : i == 1 ? vec3(0.5, 0.0, 0.5) : vec3(0.5, 0.5, 0.0)); }
+const vec3 HALF[3] = vec3[3](vec3(0.5, 0.0, 0.0), vec3(0.0, 0.5, 0.0), vec3(0.0, 0.0, 0.5));
+const ivec3 X = ivec3(1, 0, 0), Y = ivec3(0, 1, 0), Z = ivec3(0, 0, 1);
+`;
+
+export const FLUID_FRAG = {
+  // what stands in the way: the platform, the back and the head of the elephant
+  walls: FLUID + `
+out vec4 o;
+float ell(vec3 p, vec3 r) { return length(p / r) - 1.0; }
+void main() {
+  vec3 p = world(cell());
+  float d = max(length(p.xz) - 0.70, abs(p.y - 6.30) - 0.30);
+  d = min(d, ell(p - vec3(0.0, 5.50, 0.0), vec3(1.55, 0.92, 0.74)));
+  d = min(d, ell(p - vec3(-1.95, 6.0, 0.0), vec3(0.62, 0.62, 0.48)));
+  o = vec4(0.0, d < 0.0 ? 1.0 : 0.0, 0.0, 1.0);
+}`,
+
+  curl: FLUID + `
+out vec4 o;
+void main() {
+  vec3 c = vec3(cell()) + 0.5;
+  float ax = vol(uVel, c + vec3(0.5, 1.0, 0.0)).x - vol(uVel, c + vec3(0.5, -1.0, 0.0)).x, az = vol(uVel, c + vec3(0.5, 0.0, 1.0)).x - vol(uVel, c + vec3(0.5, 0.0, -1.0)).x;
+  float bx = vol(uVel, c + vec3(1.0, 0.5, 0.0)).y - vol(uVel, c + vec3(-1.0, 0.5, 0.0)).y, bz = vol(uVel, c + vec3(0.0, 0.5, 1.0)).y - vol(uVel, c + vec3(0.0, 0.5, -1.0)).y;
+  float dx = vol(uVel, c + vec3(1.0, 0.0, 0.5)).z - vol(uVel, c + vec3(-1.0, 0.0, 0.5)).z, dy = vol(uVel, c + vec3(0.0, 1.0, 0.5)).z - vol(uVel, c + vec3(0.0, -1.0, 0.5)).z;
+  vec3 w = vec3(dy - bz, az - dx, bx - ax) * 0.5 / uH;
+  o = vec4(w, length(w));
+}`,
+
+  // everything is carried along by the flow
+  advect: FLUID + `
+layout(location = 0) out vec4 oV;
+layout(location = 1) out vec4 oS;
+void main() {
+  ivec3 c = cell();
+  vec3 v;
+  for (int i = 0; i < 3; i++) v[i] = vol(uVel, follow(face(c, i), -1.0) + HALF[i])[i];
+  oV = vec4(v, 0.0);
+  oS = vol(uScal, follow(vec3(c) + 0.5, -1.0));
+}`,
+
+  // The step above blurs a little. Going back again shows by how much, and that is
+  // put right (MacCormack). Then the forces, and what the engine blows in.
+  force: FLUID + `
+layout(location = 0) out vec4 oV;
+layout(location = 1) out vec4 oS;
+uniform sampler2D uHatV, uHatS, uCurl, uPress;
+uniform mediump sampler3D uNoise3;
+const float STIR = 75.0, SPIN = 1.2;
+uniform vec4 uJet;      // foot of the rocket, thrust
+uniform float uSeed;
+uniform vec4 uGust;     // how the jet wavers
+float hash13(vec3 p3) { p3 = fract(p3 * 0.1031); p3 += dot(p3, p3.zyx + 31.32); return fract((p3.x + p3.y) * p3.z); }
+// never beyond the values it came from
+vec4 within(sampler2D s, vec3 from, vec4 x) {
+  ivec3 k = ivec3(floor(from - 0.5));
+  vec4 lo = vec4(1e9), hi = -lo;
+  for (int i = 0; i < 8; i++) { vec4 a = at(s, k + ivec3(i & 1, (i >> 1) & 1, i >> 2)); lo = min(lo, a); hi = max(hi, a); }
+  return clamp(x, lo, hi);
+}
+void main() {
+  ivec3 c = cell();
+  if (at(uPress, c).g > 0.5) { oV = oS = vec4(0.0); return; }
+  vec3 x = vec3(c) + 0.5, u;
+  vec4 hv = at(uHatV, c), hs = at(uHatS, c), v = at(uVel, c);
+  for (int i = 0; i < 3; i++) {
+    vec3 f = face(c, i);
+    float back = vol(uHatV, follow(f, 1.0) + HALF[i])[i];
+    u[i] = within(uVel, follow(f, -1.0) + HALF[i], vec4(hv[i] + 0.5 * (v[i] - back)))[i];
+  }
+  vec2 q = max(within(uScal, follow(x, -1.0), hs + 0.5 * (at(uScal, c) - vol(uHatS, follow(x, 1.0)))).rg, 0.0);
+
+  // hot gas rises; it glows its heat away, the hotter the faster
+  vec2 below = at(uHatS, c - Y).rg;
+  u.y += uDt * (7.5 * (q.r + below.r) + 0.35 * min(q.g + below.g, 2.0));
+  // What the cells cannot follow is given back: turbulence in two sizes that stirs the gas
+  // as long as it is fast, and a trace of the spin that got lost (vorticity confinement).
+  vec3 w = world(c), g = vec3(at(uCurl, c + X).w - at(uCurl, c - X).w, at(uCurl, c + Y).w - at(uCurl, c - Y).w, at(uCurl, c + Z).w - at(uCurl, c - Z).w);
+  float fast = smoothstep(0.3, 5.0, length(u));
+  vec3 stir = textureLod(uNoise3, TILT * w * 0.36 + vec3(0.0, uTime * 0.21, uTime * 0.13), 0.0).xyz - 0.5
+            + 0.8 * (textureLod(uNoise3, TILT * w * 0.85 + vec3(uTime * 0.37, uTime * 0.55, 0.0), 0.0).yzx - 0.5);
+  u += uDt * STIR * stir * fast * smoothstep(0.0, 0.25, q.r + q.g);
+  u += uDt * uH * SPIN * fast * cross(g / (length(g) + 0.5), at(uCurl, c).xyz);
+  u = mix(u, vec3(0.30, 0.22, 0.05), 1.0 - exp(-uDt * 0.35));      // a light wind
+  q.r -= uDt * q.r * (0.85 + 2.7 * q.r * q.r);
+  q.r = max(q.r - uDt * 0.12, 0.0);
+  q.g = max(q.g * exp(-uDt * 0.17) - uDt * 0.012, 0.0);     // it thins out, and thin smoke goes first
+
+  // the engine
+  vec3 p = world(c);
+  if (uJet.w > 0.0) {
+    float top = min(uJet.y, BOX_MIN.y + BOX_SIZE.y - uH), over = uJet.y - top, dy = top - p.y;
+    float R = max(0.20, 1.2 * uH);
+    vec2 r = p.xz - uJet.xz - uGust.xy * max(dy, 0.0);
+    float w = exp(-dot(r, r) / (R * R)) * smoothstep(-uH, 0.0, dy) * smoothstep(0.75, 0.35, dy) * exp(-over * 0.8);
+    float n = hash13(vec3(c) + uSeed * 61.0) - 0.5, m = hash13(vec3(c.zxy) + uSeed * 37.0) - 0.5;
+    w = clamp(w * 1.5, 0.0, 1.0);
+    u = mix(u, vec3(uGust.xy + vec2(n, m) * 0.16, -1.0).xzy * (13.0 + 21.0 * uJet.w), w);
+    q = max(q, vec2(min(1.0, 0.55 + 0.6 * uJet.w), 1.7) * w * (1.0 + 0.3 * n));
+  }
+  // It has to be gone before it reaches the side of the box, and nobody may see where that
+  // is: the limit is round and ragged, and the smoke fades over a long way.
+  float rim = length((p.xz - BOX_MIN.xz) / BOX_SIZE.xz * 2.0 - 1.0) + 0.55 * (stir.x + stir.z);
+  float low = smoothstep(4.2, 0.8, p.y + 2.0 * stir.y);
+  q *= exp(-uDt * (0.9 * smoothstep(0.35, 0.8, rim) + 6.0 * smoothstep(0.75, 1.05, rim) + 1.6 * low));
+  if (min(min(c.x, c.z), min(int(uGrid.x) - 1 - c.x, int(uGrid.z) - 1 - c.z)) == 0) q *= 0.0;
+  oV = vec4(clamp(u, -40.0, 40.0), 0.0);
+  oS = vec4(q, 0.0, 1.0);
+}`,
+
+  // gas neither piles up nor vanishes, except that burning makes it swell
+  div: FLUID + `
+out vec4 o;
+void main() {
+  ivec3 c = cell();
+  float d = at(uVel, c + X).x + at(uVel, c + Y).y + at(uVel, c + Z).z - dot(at(uVel, c).xyz, vec3(1.0));
+  float T = at(uScal, c).r;
+  o = vec4(d / uH - 5.0 * T * T, 0.0, 0.0, 1.0);
+}`,
+  pressure: FLUID + `
+out vec4 o;
+uniform sampler2D uPress, uDiv;
+float side(ivec3 c, ivec3 d, float own) {
+  ivec3 q = c + d;
+  if (q.y < 0) return own;                                                                // the water
+  if (any(lessThan(q, ivec3(0))) || any(greaterThanEqual(q, ivec3(uGrid)))) return 0.0;    // open air
+  vec4 p = at(uPress, q);
+  return p.g > 0.5 ? own : p.r;
+}
+void main() {
+  ivec3 c = cell();
+  vec4 me = at(uPress, c);
+  float p = side(c, X, me.r) + side(c, -X, me.r) + side(c, Y, me.r) + side(c, -Y, me.r) + side(c, Z, me.r) + side(c, -Z, me.r);
+  o = vec4((p - uH * uH * at(uDiv, c).r) / 6.0, me.g, 0.0, 1.0);
+}`,
+  project: FLUID + `
+out vec4 o;
+uniform sampler2D uPress;
+void main() {
+  ivec3 c = cell();
+  vec4 me = at(uPress, c);
+  vec3 v = at(uVel, c).xyz;
+  for (int i = 0; i < 3; i++) {
+    vec4 p = c[i] > 0 ? at(uPress, c - (i == 0 ? X : i == 1 ? Y : Z)) : vec4(0.0);
+    v[i] = me.g + p.g > 0.5 || i == 1 && c.y == 0 ? 0.0 : v[i] - (me.r - p.r) / uH;    // nothing passes a wall
+  }
+  o = vec4(v, 0.0);
+}`,
+
+  // Light inside the smoke. r: glow of the fire, passed on from cell to cell, so it reaches
+  // around corners and dies in thick smoke. g, b: what is left of the light of the corona
+  // and of the sky after the smoke in between.
+  light: FLUID + `
+out vec4 o;
+uniform sampler2D uLight;
+uniform vec3 uSunDir;
+void main() {
+  ivec3 c = cell();
+  vec2 s = at(uScal, c).rg;
+  float near = 0.0, far = 0.0;
+  for (int i = 0; i < 6; i++) {
+    ivec3 d = (i & 1) == 0 ? X : -X;
+    if (i >> 1 == 1) d = d.zxy; else if (i >> 1 == 2) d = d.yzx;
+    near += at(uLight, c + d).r;
+    far += at(uLight, c + 4 * d).r;
+  }
+  float T = s.r;
+  float glow = (0.45 * near + 0.55 * far) / 6.0 * 0.972 * exp(-s.g * uH * 0.55) + T * T * T * 5.0;
+  vec3 x = vec3(c) + 0.5, k = uSunDir * 0.42 / uH;
+  float a = 0.0, b = 0.0;
+  for (int i = 0; i < 9; i++) a += vol(uScal, x + k * (float(i) + 0.7)).g;
+  for (int i = 0; i < 5; i++) b += vol(uScal, x + vec3(-0.1, 0.55, 0.05) / uH * (float(i) + 0.6)).g;
+  o = vec4(min(glow, 60.0), exp(-a * 0.42 * 2.4), exp(-b * 0.55 * 1.7), 1.0);
+}`,
+};
+
+/* ------------------------------------------------------------------ *
  *  Everything that moves
  * ------------------------------------------------------------------ */
 
@@ -435,8 +655,10 @@ uniform vec3  uRocket;   // the foot of the rocket
 uniform float uDeck;     // height of the platform it stands on
 uniform vec3  uMan;      // the traveller
 uniform float uFire;
-uniform vec4  uTrail;    // launch trail: x, z, top height, strength
-uniform float uTrailAge;
+uniform vec4  uFlame;    // where the light of the flame comes from, and how much
+uniform sampler2D uVel, uScal, uLight;   // the simulated fire, see VOL and FLUID_FRAG
+uniform mediump sampler3D uNoise3;
+uniform float uVolume;   // 0: no fire and no smoke anywhere; below 1 the last smoke fades
 uniform int   uFrame;
 
 #define NSTEP 48
@@ -449,7 +671,7 @@ uniform sampler2D uWater;       // r = height
 uniform vec4  uWaterRect;       // min x, min z, size, texel (uv)
 uniform float uWaterOn;
 
-${VIEW}${NOISE}${AIR}${SKY}
+${VIEW}${NOISE}${AIR}${SKY}${VOL}
 
 // A loop start the compiler cannot prove is 0, so it won't unroll or duplicate
 // the scene function at every call site (keeps compile times sane, esp. ANGLE/D3D).
@@ -984,10 +1206,10 @@ vec3 lit(vec3 v, bool first) {
   col += alb * vec3(0.062, 0.068, 0.084) * pow(clamp(0.5 + 0.5 * dot(n, vec3(-0.74, 0.58, 0.34)), 0.0, 1.0), 3.2) * ao;
   col += alb * ambient(n) * ao;
   // the flame of the rocket
-  if (uFire > 0.001) {
-    vec3 F = vec3(uRocket.x, max(uRocket.y - 1.0, 0.4), uRocket.z) - p;
+  if (uFlame.w > 0.001) {
+    vec3 F = uFlame.xyz - p;
     float d2 = dot(F, F);
-    col += alb * vec3(1.0, 0.5, 0.2) * uFire * 14.0 / (1.0 + 0.35 * d2) * max(dot(n, F * inversesqrt(d2)), 0.0);
+    col += alb * vec3(1.0, 0.5, 0.2) * uFlame.w * 14.0 / (1.0 + 0.35 * d2) * max(dot(n, F * inversesqrt(d2)), 0.0);
   }
   return col;
 }
@@ -1328,11 +1550,10 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
       col += vec3(1.0, 0.93, 0.84) * s * salt * exp(-dot(e, e) * 0.9) * smoothstep(20.0, 8.0, t);
     }
   }
-  if (uFire > 0.001) {
-    vec3 LF = vec3(uRocket.x, max(uRocket.y - 1.0, 0.4), uRocket.z) - p;
+  if (uFlame.w > 0.001) {
+    vec3 LF = uFlame.xyz - p;
     float d2 = dot(LF, LF);
-    float fl = 0.85 + 0.15 * sin(uTime * 31.0) * sin(uTime * 17.0);
-    col += alb * vec3(1.0, 0.5, 0.2) * uFire * fl * 24.0 / (1.0 + 0.35 * d2) * max(LF.y * inversesqrt(d2), 0.0);
+    col += alb * vec3(1.0, 0.5, 0.2) * uFlame.w * 24.0 / (1.0 + 0.35 * d2) * max(LF.y * inversesqrt(d2), 0.0);
   }
   // shockwave fronts
   for (int i = ZERO; i < 4; i++) {
@@ -1345,9 +1566,87 @@ vec3 shadeWater(vec3 p, vec3 rd, float t, out vec3 R, out float refl, out float 
   return col;
 }
 
-/* ---------- rocket lights, flame, smoke ---------- */
+/* ---------- fire and smoke ---------- */
+// What burning gas full of soot looks like at a given heat: it glows like any hot body.
+vec3 glowing(float T) {
+  vec3 c = mix(vec3(1.0, 0.13, 0.012), vec3(1.0, 0.40, 0.09), smoothstep(0.10, 0.36, T));
+  c = mix(c, vec3(1.0, 0.70, 0.36), smoothstep(0.34, 0.66, T));
+  c = mix(c, vec3(1.0, 0.90, 0.76), smoothstep(0.66, 1.0, T));
+  return c * 16.0 * T * T * T;
+}
+// Walks the ray through the simulated box, front to back. Returns what still shows of
+// anything behind it.
+float fire(inout vec3 col, vec3 ro, vec3 rd, float tmax, int steps) {
+  vec3 acc = vec3(0.0);
+  float thr = 1.0;
+  // The throat of the jet is finer than a cell: a white-hot core with its shock diamonds,
+  // drawn at the depth where it stands.
+  vec3 core = vec3(0.0);
+  float coreT = 1e9;
+  if (uFire > 0.001) {
+    vec3 w0 = ro - uRocket - vec3(0.0, 0.03, 0.0), ba = vec3(0.0, -2.0, 0.0);
+    float bb = dot(rd, ba), d = dot(rd, w0), e = dot(ba, w0);
+    float s = clamp((e - bb * d) / max(4.0 - bb * bb, 1e-5), 0.0, 1.0);
+    vec3 ep = rayPoint(ro, rd, uRocket + vec3(0.0, 0.03, 0.0) + ba * s);
+    if (ep.y > 0.0 && ep.y < tmax + 0.25) {
+      coreT = ep.y - 0.12;
+      float y = s * 2.0, jig = 1.0 + 0.05 * sin(uTime * 61.0) + 0.04 * sin(uTime * 97.0);
+      float cellL = 0.29 * (0.7 + 0.3 * uFire) * jig, ph = y / cellL;
+      // the jet swells and narrows between the shocks
+      float r = 0.115 * (1.0 - 0.09 * cos(ph * 6.2831853)) * (1.0 + 0.22 * y);
+      float q = ep.x / r, fade = exp(-y * 1.5) * smoothstep(2.0, 1.2, y);
+      float dm = pow(0.5 + 0.5 * cos((ph - 0.62) * 6.2831853), 9.0) * exp(-y * 1.1) / (1.0 + pow(ep.x / 0.055, 4.0)) * step(0.35, ph);
+      core = vec3(1.0, 0.86, 0.66) * 7.0 * fade / (1.0 + q * q * q * q) + vec3(1.0, 0.95, 0.88) * 9.0 * dm
+           + vec3(1.0, 0.55, 0.22) * 0.05 * fade / (1.0 + ep.x * ep.x * 9.0);
+      core *= uFire;
+    }
+  }
+  vec2 b = boxSpan(ro, rd, BOX_MIN + 0.5 * BOX_SIZE, 0.5 * BOX_SIZE);
+  float t = max(b.x, 0.02), te = min(b.y, tmax);
+  if (uVolume > 0.0 && t < te) {
+    float h = BOX_SIZE.x / uGrid.x;
+    float fine = max(0.70 * h, (te - t) / float(steps) * 0.55), wide = max(fine * 2.6, (te - t) / float(steps));
+    float jit = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + float(uFrame % 64) * 0.61803399);
+    float dt = wide;
+    t += jit * wide;
+    vec2 ph = fract(uTime * 5.0 + vec2(0.0, 0.5));
+    float blend = abs(2.0 * ph.x - 1.0);
+    for (int i = ZERO; i < steps; i++) {
+      if (t > te || thr < 0.015) break;
+      if (t > coreT) { acc += thr * core; core = vec3(0.0); }
+      vec3 p = ro + rd * t, c = (p - BOX_MIN) / h;
+      vec2 s = vol(uScal, c).rg;
+      if (s.r + s.g < 0.006) { dt = wide; t += dt; continue; }
+      if (dt > fine * 1.01) { t -= dt - fine; dt = fine; t = max(t, b.x); p = ro + rd * t; c = (p - BOX_MIN) / h; }
+      // Finer than the cells: eddies that ride on the simulated flow. Two copies, each
+      // carried for a moment and faded out before it is stretched too far.
+      vec3 v = vol(uVel, c).xyz * 0.2;
+      vec4 n0 = textureLod(uNoise3, 0.46 * TILT * (p - v * (ph.x - 0.5)), 0.0), n1 = textureLod(uNoise3, 0.46 * TILT * (p - v * (ph.y - 0.5)) + 0.37, 0.0);
+      vec4 n = (mix(n0, n1, blend) - 0.5) * 2.0 * (0.30 + 0.70 * smoothstep(0.1, 1.2, length(v)));
+      s = vol(uScal, c + n.xyz * mix(0.9, 2.0, smoothstep(0.05, 0.4, s.r))).rg;
+      float T = clamp(s.r * (1.0 + 0.75 * n.w), 0.0, 1.0), S = max(s.g * (1.0 + 0.45 * n.w) - 0.02, 0.0) * (1.0 - smoothstep(0.10, 0.45, T));
+      vec3 L = vol(uLight, c + n.xyz * 1.6).rgb;
+      // soot glows and hides what is behind it; the hotter, the more of it
+      float kf = 5.5 * smoothstep(0.08, 0.42, T), ks = 2.4 * S * uVolume;
+      float k = kf + ks;
+      if (k > 1e-4) {
+        vec3 smoke = vec3(0.135, 0.143, 0.168) * L.g + vec3(0.024, 0.030, 0.043) * (0.25 + 0.75 * L.b)
+                   + vec3(0.034, 0.017, 0.009) * exp(-p.y * 0.12) + vec3(1.0, 0.42, 0.13) * L.r * 1.3;
+        float a = 1.0 - exp(-k * dt);
+        acc += thr * a * (glowing(T) * kf + smoke * ks) / k;
+        thr *= 1.0 - a;
+      }
+      t += dt;
+    }
+  }
+  if (coreT < tmax + 0.25) acc += thr * core;
+  col = col * thr + acc;
+  return thr;
+}
+
+/* ---------- rocket lights ---------- */
 // col is modified in place; returns how much of what is behind the smoke still shows.
-float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
+float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax, int steps) {
   float through = 1.0;
   vec3 base = uRocket;
   vec3 bp = rayPoint(ro, rd, base + vec3(0.0, 4.92, 0.0));
@@ -1360,52 +1659,7 @@ float rocketFx(inout vec3 col, vec3 ro, vec3 rd, float tmax) {
   // light inside the hatch, spilling into the mist
   vec3 dp = rayPoint(ro, rd, base + vec3(0.0, DOOR_Y, 0.0) + DOOR * 0.36);
   if (dp.y > 0.0 && dp.y < tmax + 0.4) col += vec3(1.0, 0.56, 0.25) * 0.045 / (1.0 + dp.x * dp.x * 26.0);
-  // exhaust: a widening, turbulent jet with shock diamonds
-  if (uFire > 0.001) {
-    float len = (1.9 + 2.6 * uFire) * (1.0 + 0.06 * sin(uTime * 23.0) + 0.04 * sin(uTime * 37.0));
-    vec3 A = base + vec3(0.0, 0.05, 0.0);
-    vec3 ba = vec3(0.0, -len, 0.0), w0 = ro - A;
-    float bb = dot(rd, ba), c = dot(ba, ba), d = dot(rd, w0), e = dot(ba, w0);
-    float s = clamp((e - bb * d) / max(c - bb * bb, 1e-5), 0.0, 1.0);
-    vec3 ep = rayPoint(ro, rd, A + ba * s);
-    float occl = ep.y > 0.0 && ep.y < tmax + 0.3 ? 1.0 : 0.0;
-    float r = mix(0.15, 0.60, pow(s, 0.8)) * (0.75 + 0.25 * uFire);
-    float q = ep.x / r;
-    float turb = 0.45 + 0.7 * vnoise(vec2(s * 9.0 - uTime * 14.0, q * 2.0 + floor(uTime * 3.0))) + 0.4 * vnoise(vec2(s * 27.0 - uTime * 31.0, q * 5.0));
-    turb = mix(1.0, turb, smoothstep(0.1, 0.6, s));
-    float tail = 1.0 - smoothstep(0.55, 1.0, s);
-    float core = 1.0 / (1.0 + q * q * 26.0) * pow(1.0 - s, 3.0);
-    float body = 1.0 / (1.0 + q * q * q * q * 3.0) * tail * turb;
-    float halo = 1.0 / (1.0 + ep.x * ep.x * 1.2) * (1.0 - s);
-    float dm = pow(0.5 + 0.5 * cos(s * 6.2831853 * 5.0), 10.0) * exp(-s * 2.4) / (1.0 + pow(ep.x / 0.11, 4.0)) * smoothstep(0.03, 0.12, s);
-    vec3 bodyCol = mix(mix(vec3(1.0, 0.74, 0.40), vec3(1.0, 0.42, 0.12), smoothstep(0.1, 0.5, s)), vec3(0.7, 0.12, 0.04), smoothstep(0.5, 1.0, s));
-    col += (vec3(0.75, 0.86, 1.0) * core * 4.0 + vec3(1.0, 0.92, 0.72) * dm * 5.0 + bodyCol * body * 0.75 + vec3(1.0, 0.5, 0.2) * halo * 0.02) * uFire * occl;
-  }
-  // the launch trail: older parts wider, drifting, fading
-  if (uTrail.w > 0.001 && uTrail.z > 0.2) {
-    float y0 = uDeck + 2.4;
-    vec3 A = vec3(uTrail.x + 0.10 * uTrailAge, y0, uTrail.y), B = vec3(uTrail.x, uTrail.z, uTrail.y);
-    vec3 ba = B - A, w0 = ro - A;
-    float bb = dot(rd, ba), c = dot(ba, ba), d = dot(rd, w0), e = dot(ba, w0);
-    vec3 P = A + ba * clamp((e - bb * d) / max(c - bb * bb, 1e-5), 0.0, 1.0);
-    vec3 tp = rayPoint(ro, rd, P);
-    if (tp.y > 0.0 && tp.y < tmax + 1.0) {
-      float y = P.y;
-      float age = max(uTrailAge - sqrt(max(y - y0, 0.0) / 1.1), 0.0);
-      float w = 0.24 + 0.1 * age;
-      vec3 hitp = ro + rd * tp.y;
-      float side = (hitp.x < P.x ? -1.0 : 1.0) * tp.x / w;
-      float bil = vnoise(vec2(side * 1.4, y * 1.3 - uTime * 0.25)) * 0.6 + vnoise(vec2(side * 3.6, y * 3.4 - uTime * 0.4)) * 0.4;
-      float dens = smoothstep(1.35, 0.15, abs(side) + (bil - 0.5) * 1.3) * (0.4 + 0.9 * bil);
-      dens *= exp(-age * 0.1) * uTrail.w / (1.0 + 0.4 * w);
-      float nearFlame = exp(-max(uRocket.y - y, 0.0) * 0.9) * uFire;
-      // lit from the eclipse side
-      vec3 smoke = vec3(0.055, 0.066, 0.092) * (0.6 + 0.9 * smoothstep(-1.0, 1.2, side + bil)) + vec3(0.9, 0.38, 0.14) * nearFlame ;
-      float op = clamp(dens * 0.85, 0.0, 0.92);
-      col = col * (1.0 - op) + smoke * op;
-      through = 1.0 - op;
-    }
-  }
+  if (uVolume > 0.0 || uFire > 0.001) through = fire(col, ro, rd, tmax, steps);
   return through;
 }
 
@@ -1422,7 +1676,7 @@ void veil(inout vec3 col, inout float through, vec3 ro, vec3 rd, float tmax, flo
   if (op < 0.001) return;
   float at = orbAtt(length(p - uOrb));
   vec3 lum = mistCol(rd, uSun) * 1.35 + orbTone(at) * at * 0.030;
-  if (uFire > 0.001) lum += vec3(1.0, 0.5, 0.2) * uFire * 0.5 / (1.0 + 0.3 * dot(p - uRocket, p - uRocket));
+  if (uFlame.w > 0.001) lum += vec3(1.0, 0.5, 0.2) * uFlame.w * 0.5 / (1.0 + 0.3 * dot(p - uFlame.xyz, p - uFlame.xyz));
   col = mix(col, lum, op);
   through *= 1.0 - op;
 }
@@ -1501,7 +1755,7 @@ void main() {
   // flame and smoke: once for the view ray, once in the mirror
   if (t0 < 1e8 && wetT > 0.0) {
     vec3 mir = vec3(0.0);
-    float th = rocketFx(mir, ro, rd, 1e3);
+    float th = rocketFx(mir, ro, rd, 1e3, 40);
     col = mix(col, col * th, thr.x) + mir * thr;
   }
   // the air in between. Over open sky it counts as cover, so the set sinks into it too.
@@ -1522,7 +1776,7 @@ void main() {
   for (int i = ZERO; i < 4; i++) {
     if (i == 2) {
       breath(col, th, uCam, rd0, t0);
-      th *= rocketFx(col, uCam, rd0, t0);
+      th *= rocketFx(col, uCam, rd0, t0, 96);
     }
     // depth, height, density, grain
     vec4 k = i == 0 ? vec4(-34.0, 3.4, 0.90, 0.10) : i == 1 ? vec4(-8.0, 2.0, 0.75, 0.20) : i == 2 ? vec4(5.0, 1.0, 0.52, 0.34) : vec4(15.0, 0.62, 0.42, 0.55);

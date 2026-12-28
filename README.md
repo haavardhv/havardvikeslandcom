@@ -10,8 +10,10 @@ Plain static files, no build step and no libraries:
 | `public/main.js` | WebGL2 engine, layout, interaction, simulation |
 | `public/shaders.js` | All GLSL: the baked set, the moving scene, water, post |
 | `public/elephant.js` | The elephant's behaviour and motion: states, blending, springs, legs |
+| `public/fire.js` | The fire of the rocket: runs the gas simulation |
 | `public/sound.js` | The pad, the reverb and the mix. Off until switched on |
 | `public/audio/` | Recordings, fetched only once sound is on (sources below) |
+| `tools/engine_sound.py` | Makes the sound of the rocket engine |
 | `public/fonts/` | Instrument Serif (headline) and Geist (small text), both SIL Open Font License, self-hosted |
 | `public/still.jpg` | The scene as a photograph, shown where WebGL2 is missing |
 | `public/robots.txt`, `public/sitemap.xml` | For search engines; the name itself is in the title, header and JSON-LD of `index.html` |
@@ -27,9 +29,13 @@ How a frame is made:
 
 The water is a wave simulation on the GPU (a height grid stepped with the wave equation, ping-ponging two float textures). Dragging draws a stick through it; taps, footsteps and falling treads drop into it. The treads of the staircase are small rigid bodies on springs, simulated in JavaScript: they give under the light, a launch or a tap scatters them, and they find their places again.
 
+The rocket's fire is a gas simulation in three dimensions, also on the GPU (`fire.js`, shaders under `FLUID_FRAG`). A box of 9 × 16 × 8 units around the elephant is cut into 72 × 128 × 64 cells, fewer on phones and slow machines. Each step carries velocity, heat and smoke along with the flow (MacCormack), adds lift, turbulence and what the engine blows in, solves for pressure on a staggered grid so that the gas stays together and swells where it burns, and lets the glow of the fire spread through the smoke. The platform and the elephant are walls to it. The scene shader walks through the volume, once for the view and once in the water. It is compiled shortly after the page appears, runs only from ignition until the smoke is gone, and takes no time otherwise.
+
 The elephant is driven by a state machine (`idle` and its pastimes, `notice`, `flinch`, `call`, `salute`, `brace`, `gaze`). Each state describes a pose; those that still have weight are mixed, and returning to one that is fading out picks it up where it is. The mix is only a target for springs, which carry position and speed on, so any state can follow any other at any moment without a jump. To add one, add an entry to `STATES` in `elephant.js`.
 
 The pad in `sound.js` has five voices that start close together, glide apart and close again on another chord, one breath every 28 seconds. `CHORDS` holds the notes and `TIMING` when each voice moves.
+
+The sound of the engine follows the thrust, height and speed of the rocket (`engine()` in `sound.js`): distance dulls and quiets it, speed bends its pitch.
 
 The composition is set by a few constants at the top of the scene state in `main.js` (`EYE`, `HORIZON`, `DISC`). `DECK`, `HATCH` and `SUN_R` have counterparts in `shaders.js` and must match them.
 
@@ -39,9 +45,10 @@ Debug URL options:
 | --- | --- |
 | `?scale=1` | Pins the render scale of the moving parts |
 | `?still=9` | Simulates to 9 s, freezes, and accumulates a clean still |
-| `?still=12&cue=click@10,click@11` | Plays events into the still: `click`, `launch`, or a state such as `flinch`, each `@` a second |
+| `?still=12&cue=click@10,click@11` | Plays events into the still: `click`, `launch`, `land`, or a state such as `flinch`, each `@` a second |
 | `?light=0.43,0.6` | Puts the light at that fraction of the window |
 | `?eclipse=0.64,0.52` | Puts the eclipse that far from the middle, in half heights (right, up) |
+| `?fluid=0` | Detail of the fire: 0 finest, 1, 2 |
 | `?bake=8` | Samples per pixel for the set |
 | `?fixed`, `?substeps=N` | 1/60 s per simulation step whatever the frame rate; N steps per frame (for slow machines) |
 
@@ -59,9 +66,11 @@ All from Epidemic Sound, cut and levelled:
 | `plunge.mp3` | Water, Impact, Throw Large Rock |
 | `step.mp3` | Water, Movement, Steps, Wading, Gentle, Calm, Beach 01 |
 | `trumpet.mp3` | Animals, Wild, Elephant African, Trumpet Roar, Short |
-| `launch.mp3` | Aircraft, Rocket, Space Shuttle, Launch From Distance, Rumble |
+| `rumble.mp3` | Aircraft, Rocket, Space Shuttle, Launch From Distance, Rumble |
 
-The three loops (`lake`, `wind`, `stir`) carry 0.1 s of themselves on both sides. Their lengths are in `FILES` in `sound.js`.
+`roar.mp3` and `ignite.mp3` are not recordings. `tools/engine_sound.py` makes them from how a jet makes noise (turbulence, and pressure waves that steepen into the shocks heard as crackle), and cuts `rumble.mp3`.
+
+The loops (`lake`, `wind`, `stir`, `roar`, `rumble`) carry 0.1 s of themselves on both sides. Their lengths are in `FILES` in `sound.js`.
 
 ## The game (separate site)
 
