@@ -196,7 +196,7 @@ export const audio = {
     if (name === 'stir') s.connect(this.swishG);
     else {
       const g = gain(0);
-      g.gain.setTargetAtTime(name === 'lake' ? 0.62 : 0.40, ctx.currentTime, 1.5);
+      g.gain.setTargetAtTime(name === 'lake' ? 0.22 : 0.40, ctx.currentTime, 1.5);
       if (name === 'wind') {      // gusts: slow, never quite the same
         for (const f of [0.043, 0.071]) {
           const l = ctx.createOscillator();
@@ -263,12 +263,12 @@ export const audio = {
 
   swish(speed) {
     if (!this.on || !this.ctx) return;
-    this.swishG.gain.setTargetAtTime(Math.min(0.75, speed * 0.12), this.ctx.currentTime, speed > 0.3 ? 0.07 : 0.25);
+    this.swishG.gain.setTargetAtTime(Math.min(0.34, speed * 0.055), this.ctx.currentTime, speed > 0.3 ? 0.07 : 0.25);
   },
   // a ring goes out: the ground feels it, and in the water something heavy went under
   pulse(pan = 0, water = true) {
     if (!this.on || !this.ctx) return;
-    if (water) this.play('plunge', { gain: 0.36, rate: 0.72 + Math.random() * 0.1, far: 0.7, dark: 2600, pan: pan * 0.6 });
+    if (water) this.play('plunge', { gain: 0.2, rate: 0.72 + Math.random() * 0.1, far: 0.7, dark: 2600, pan: pan * 0.6 });
     const t = this.ctx.currentTime + 0.01, o = this.ctx.createOscillator(), g = this.ctx.createGain();
     o.frequency.setValueAtTime(72, t);
     o.frequency.exponentialRampToValueAtTime(36, t + 1.1);
@@ -287,7 +287,7 @@ export const audio = {
   },
   step(weight = 1) {
     if (!this.on || !this.ctx) return;
-    this.play('step', { gain: 0.24 * weight, rate: 0.66 + Math.random() * 0.12, far: 0.6, dark: 2200 });
+    this.play('step', { gain: 0.15 * weight, rate: 0.66 + Math.random() * 0.12, far: 0.6, dark: 2200 });
   },
   launch() {
     if (!this.on || !this.ctx) return;
